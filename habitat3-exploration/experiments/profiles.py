@@ -50,6 +50,14 @@ class ExplorationProfile:
     step_budget: int = 0
     gt_navmesh_check: bool = False
     discrete_robot_radius_m: float = 0.20
+    # Global/local grid-map split (docs/GLOBAL_LOCAL_GRIDMAP_DESIGN.md).
+    gridmap_split: bool = False
+    split_global_radius_m: float = -1.0
+    split_local_radius_m: float = 0.12
+    split_waypoint_spacing_m: float = 1.0
+    split_replan_translate_steps: int = 4
+    split_recovery_radius_m: float = 0.10
+    local_window_m: float = 8.0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -146,6 +154,7 @@ def _overlay_antistuck(base: ExplorationProfile, algo: Mapping[str, Any]) -> Exp
         "stubborn_max_tries",
         "forward_fail_trigger",
         "step_budget",
+        "split_replan_translate_steps",
     )
     floats = (
         "optimistic_inflation_m",
@@ -153,12 +162,18 @@ def _overlay_antistuck(base: ExplorationProfile, algo: Mapping[str, Any]) -> Exp
         "greedy_clearance_weight",
         "greedy_min_clearance_m",
         "discrete_robot_radius_m",
+        "split_global_radius_m",
+        "split_local_radius_m",
+        "split_waypoint_spacing_m",
+        "split_recovery_radius_m",
+        "local_window_m",
     )
     bools = (
         "optimistic_plan",
         "goal_relaxation",
         "stubborn_recovery",
         "gt_navmesh_check",
+        "gridmap_split",
     )
     for key in ints:
         if key in algo and algo[key] is not None:

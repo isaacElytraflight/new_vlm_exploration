@@ -1,0 +1,33 @@
+# Native-Linux override (Ubuntu host + NVIDIA container toolkit).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.linux.yml build
+#   docker compose -f docker-compose.yml -f docker-compose.linux.yml up -d
+#
+# or export COMPOSE_FILE=docker-compose.yml:docker-compose.linux.yml once.
+#
+# The base file targets Docker Desktop on WSL2, where OpenGL reaches the GPU via
+# Mesa d3d12 -> /dev/dxg. On native Linux the NVIDIA toolkit injects the real
+# libEGL_nvidia, so we drop the WSL device/libs and use the NVIDIA EGL vendor
+# file that the image already installs (10_nvidia.json).
+services:
+  sim:
+    environment:
+      LD_LIBRARY_PATH: ""
+      __EGL_VENDOR_LIBRARY_FILENAMES: /usr/share/glvnd/egl_vendor.d/10_nvidia.json
+      GALLIUM_DRIVER: ""
+      MESA_D3D12_DEFAULT_ADAPTER_NAME: ""
+      # Native EGL can match the CUDA device, so render on GPU 0.
+      HABITAT_GPU_DEVICE_ID: "0"
+      # No Ollama on this host by default; Greedy/lattice runs don't need a VLM.
+      VLM_OLLAMA_URL: ${VLM_OLLAMA_URL:-http://host.docker.internal:11434}
+    devices: !reset []
+    volumes: !override
+      - ../data:/data
+      - ../scripts:/workspace/scripts
+      - ../../ros_workspace/src:/opt/explorer_workspace/ros_workspace/src
+      - ../../missions:/workspace/missions
+    deploy:
+      resources:
+        limits:
+          # 14 GB laptop; leave headroom for the desktop.
+          memory: 9g

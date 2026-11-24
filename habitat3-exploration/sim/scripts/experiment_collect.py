@@ -207,6 +207,10 @@ class ExperimentCollector(Node):
             sys.path.insert(0, "/workspace")
             from experiments.antistuck import antistuck_csv_row, load_antistuck_summary, render_antistuck_csv
         summary = load_antistuck_summary(summary_text)
+        try:
+            explore_summary_raw = json.loads(summary_text) if summary_text.strip() else {}
+        except json.JSONDecodeError:
+            explore_summary_raw = {}
         reason = self._termination_reason or (
             "timeout" if status == "timeout" else ("unknown" if status != "completed" else "success")
         )
@@ -221,6 +225,8 @@ class ExperimentCollector(Node):
             "false_unreachable_count": csv_row["false_unreachable_count"],
             "stuck_events": csv_row["stuck_events"],
             "recovery_success": csv_row["recovery_success"],
+            # Full explore_node summary (includes grid-map split counters).
+            "explore_summary": explore_summary_raw,
             "started_at": self._started_at,
             "finished_at": utc_now_iso(),
             "duration_s": float(elapsed),

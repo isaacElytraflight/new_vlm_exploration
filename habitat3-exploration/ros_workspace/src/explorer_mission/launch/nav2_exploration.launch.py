@@ -9,12 +9,57 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
+from launch.actions import (
+    DeclareLaunchArgument,
+    IncludeLaunchDescription,
+    OpaqueFunction,
+    TimerAction,
+)
 from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
+
+
+def _pc_mapper_node(context, *_args, **_kwargs):
+    if LaunchConfiguration("use_pc_mapper").perform(context).lower() != "true":
+        return []
+    params = [{
+        "depth_topic": "/depth_data",
+        "camera_info_topic": "/depth/camera_info",
+        "grid_topic": "/grid_map",
+        "map_frame": "map",
+        "resolution": 0.05,
+        "initial_size_m": 20.0,
+        "publish_hz": 5.0,
+        "odom_topic": "/odom",
+        "max_stamp_skew_sec": 0.0,
+        "odom_cache_size": 2048,
+        "pending_depth_limit": 128,
+        "obstacle_inflation_m": 0.05,
+        "range_min": 0.1,
+        "range_max": 10.0,
+        "sensor_far": 50.0,
+        "sat_eps": 0.5,
+        "camera_z": 0.1,
+        "wall_height_min_m": 0.05,
+        "wall_height_max_m": 1.0,
+        "subsample": 8,
+        "min_pose_change_m": 0.25,
+        "min_yaw_change_rad": 0.17,
+    }]
+    extra = LaunchConfiguration("antistuck_params_file").perform(context).strip()
+    if extra:
+        params.append(extra)
+    return [Node(
+        package="explorer_bridge",
+        executable="known_pose_pc_mapper_node",
+        name="known_pose_pc_mapper",
+        parameters=params,
+        output="screen",
+    )]
+
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -138,37 +183,10 @@ def generate_launch_description() -> LaunchDescription:
             output="screen",
         ),
 
-        Node(
-            package="explorer_bridge",
-            executable="known_pose_pc_mapper_node",
-            name="known_pose_pc_mapper",
-            condition=IfCondition(use_pc_mapper),
-            parameters=[{
-                "depth_topic": "/depth_data",
-                "camera_info_topic": "/depth/camera_info",
-                "grid_topic": "/grid_map",
-                "map_frame": "map",
-                "resolution": 0.05,
-                "initial_size_m": 20.0,
-                "publish_hz": 5.0,
-                "odom_topic": "/odom",
-                "max_stamp_skew_sec": 0.0,
-                "odom_cache_size": 2048,
-                "pending_depth_limit": 128,
-                "obstacle_inflation_m": 0.05,
-                "range_min": 0.1,
-                "range_max": 10.0,
-                "sensor_far": 50.0,
-                "sat_eps": 0.5,
-                "camera_z": 0.1,
-                "wall_height_min_m": 0.05,
-                "wall_height_max_m": 1.0,
-                "subsample": 8,
-                "min_pose_change_m": 0.25,
-                "min_yaw_change_rad": 0.17,
-            }],
-            output="screen",
-        ),
+        # PC mapper also reads antistuck_params_file (when set) so a
+        # known_pose_pc_mapper section can turn on the local overwrite grid
+        # for the global/local grid-map split.
+        OpaqueFunction(function=_pc_mapper_node),
 
         # Nav2 + cmd_vel bridge only when explicitly requested.
         TimerAction(

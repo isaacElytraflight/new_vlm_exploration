@@ -122,3 +122,28 @@ def test_elytra_ui_config_is_one_local_scene_positive():
     assert full.stubborn_recovery is True
     project = (_ROOT / "project.yaml").read_text(encoding="utf-8")
     assert "experiments/configs/greedy_antistuck_ui.yaml" in project
+
+
+def test_gridmap_split_off_emits_no_split_keys():
+    profile = resolve_algorithm_profile({"id": "greedy_baseline", "brain": "greedy_nearest"})
+    text = antistuck_params_yaml(profile)
+    assert "gridmap_split" not in text
+    assert "known_pose_pc_mapper" not in text
+
+
+def test_gridmap_split_on_emits_explore_and_mapper_keys():
+    profile = resolve_algorithm_profile(
+        {
+            "id": "greedy_gridmap_split",
+            "brain": "greedy_nearest",
+            "gridmap_split": True,
+            "split_local_radius_m": 0.12,
+            "local_window_m": 6.0,
+        }
+    )
+    assert profile.gridmap_split is True
+    text = antistuck_params_yaml(profile)
+    assert "    gridmap_split: true\n" in text
+    assert "    split_local_radius_m: 0.12\n" in text
+    assert "known_pose_pc_mapper:\n  ros__parameters:\n    publish_local_grid: true\n" in text
+    assert "    local_window_m: 6.0\n" in text

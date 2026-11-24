@@ -31,6 +31,7 @@ set(EXPLORER_MISSION_LIBS
   nav2_navigator
   wall_unstick
   nav_fail_policy
+  gridmap_split
 )
 
 add_library(frontier_detection src/frontier_detection.cpp)
@@ -74,6 +75,13 @@ target_include_directories(wall_unstick PUBLIC
 ament_target_dependencies(wall_unstick nav_msgs)
 target_link_libraries(wall_unstick ${OpenCV_LIBS})
 
+add_library(gridmap_split src/gridmap_split.cpp)
+target_include_directories(gridmap_split PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+ament_target_dependencies(gridmap_split nav_msgs)
+target_link_libraries(gridmap_split discrete_navigator)
+
 add_library(nav_fail_policy src/nav_fail_policy.cpp)
 target_include_directories(nav_fail_policy PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -95,7 +103,7 @@ ament_target_dependencies(frontier_vlm_client_node
   rclcpp rclcpp_action sensor_msgs std_msgs explorer_msgs)
 
 add_executable(explore_node src/explore_node.cpp src/gt_navmesh_client.cpp)
-target_link_libraries(explore_node frontier_detection frontier_tree exploration_brain discrete_navigator nav2_navigator wall_unstick nav_fail_policy)
+target_link_libraries(explore_node frontier_detection frontier_tree exploration_brain discrete_navigator nav2_navigator wall_unstick nav_fail_policy gridmap_split)
 ament_target_dependencies(explore_node
   rclcpp rclcpp_action tf2_ros nav_msgs sensor_msgs std_msgs geometry_msgs
   diagnostic_msgs explorer_msgs nav2_msgs)
@@ -185,6 +193,11 @@ if(BUILD_TESTING)
   ament_add_gtest(test_nav_fail_policy test/test_nav_fail_policy.cpp)
   target_link_libraries(test_nav_fail_policy nav_fail_policy)
   target_include_directories(test_nav_fail_policy PUBLIC include)
+
+  ament_add_gtest(test_gridmap_split test/test_gridmap_split.cpp)
+  target_link_libraries(test_gridmap_split gridmap_split discrete_navigator)
+  target_include_directories(test_gridmap_split PUBLIC include)
+  ament_target_dependencies(test_gridmap_split nav_msgs)
 
   ament_add_gtest(test_antistuck test/test_antistuck.cpp)
   target_include_directories(test_antistuck PUBLIC include)

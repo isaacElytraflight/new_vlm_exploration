@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -47,6 +48,7 @@
 #include "explorer_mission/exploration_brain.hpp"
 #include "explorer_mission/gt_navmesh_client.hpp"
 #include "explorer_mission/frontier_detection.hpp"
+#include "explorer_mission/gridmap_split.hpp"
 #include "explorer_mission/nav_fail_policy.hpp"
 #include "explorer_mission/nav2_navigator.hpp"
 #include "explorer_mission/return_home_guard.hpp"
@@ -108,6 +110,33 @@ public:
     gt_navmesh_check_ = declare_parameter<bool>("gt_navmesh_check", false);
     gt_socket_path_ = declare_parameter<std::string>(
       "gt_navmesh_socket", "/tmp/habitat_engine.sock");
+    // A summary left by a previous episode must not be collected for this one
+    // (e.g. if this episode times out before writing its own).
+    std::remove("/tmp/antistuck_summary.json");
+    // Global / local grid-map split (docs/GLOBAL_LOCAL_GRIDMAP_DESIGN.md).
+    // Off by default: a flag-free launch is exactly the previous behavior.
+    gridmap_split_ = declare_parameter<bool>("gridmap_split", false);
+    local_grid_topic_ = declare_parameter<std::string>("local_grid_topic", "/local_grid_map");
+    split_global_radius_m_ = declare_parameter<double>("split_global_radius_m", -1.0);
+    split_local_radius_m_ = declare_parameter<double>("split_local_radius_m", 0.12);
+    split_waypoint_spacing_m_ = declare_parameter<double>("split_waypoint_spacing_m", 1.0);
+    split_waypoint_tol_m_ = declare_parameter<double>("split_waypoint_tol_m", 0.30);
+    split_replan_translate_steps_ =
+      declare_parameter<int>("split_replan_translate_steps", 4);
+    split_max_local_iters_ = declare_parameter<int>("split_max_local_iters", 40);
+    split_recovery_radius_m_ = declare_parameter<double>("split_recovery_radius_m", 0.10);
+    split_recovery_min_clearance_m_ =
+      declare_parameter<double>("split_recovery_min_clearance_m", 0.35);
+    split_recovery_min_dist_m_ = declare_parameter<double>("split_recovery_min_dist_m", 0.75);
+    split_recovery_max_dist_m_ = declare_parameter<double>("split_recovery_max_dist_m", 6.0);
+    if (gridmap_split_) {
+      RCLCPP_INFO(
+        get_logger(),
+        "Grid-map split ON: global r=%.2f (add-only /grid_map), local r=%.2f (%s), "
+        "waypoints every %.2f m, replan every %d steps, recovery r=%.2f",
+        globalRadiusM(), split_local_radius_m_, local_grid_topic_.c_str(),
+        split_waypoint_spacing_m_, split_replan_translate_steps_, split_recovery_radius_m_);
+    }
 
     brain_ = explorer_mission::createExplorationBrain(brain_id_, makeBrainConfig());
 
@@ -148,6 +177,15 @@ public:
     grid_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
       "/grid_map", rclcpp::QoS(1),
       std::bind(&ExploreNode::gridCb, this, std::placeholders::_1));
+    if (gridmap_split_) {
+      local_grid_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
+        local_grid_topic_, rclcpp::QoS(1),
+        [this](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
+          std::lock_guard<std::mutex> lock(grid_mutex_);
+          latest_local_grid_ = *msg;
+          have_local_grid_ = true;
+        });
+    }
     costmap_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
       "/global_costmap/costmap", rclcpp::QoS(1),
       std::bind(&ExploreNode::costmapCb, this, std::placeholders::_1));
@@ -1248,9 +1286,212 @@ private:
   explorer_mission::DiscretePlanResult planLattice(
     const nav_msgs::msg::OccupancyGrid & grid, double goal_x, double goal_y) const
   {
+    auto cfg = makeDiscreteNavConfig();
+    if (gridmap_split_) {
+      cfg.robot_radius_m = globalRadiusM();
+    }
     return explorer_mission::planWithFallbacks(
       grid, current_pos_.x, current_pos_.y, current_yaw_deg_,
-      goal_x, goal_y, makeDiscreteNavConfig(), planOptions());
+      goal_x, goal_y, cfg, planOptions());
+  }
+
+  double globalRadiusM() const
+  {
+    return split_global_radius_m_ > 0.0 ? split_global_radius_m_ : discrete_robot_radius_m_;
+  }
+
+  /// Latest local grid (falls back to the global grid when none has arrived).
+  bool copyLocalGrid(nav_msgs::msg::OccupancyGrid * out)
+  {
+    std::lock_guard<std::mutex> lock(grid_mutex_);
+    if (have_local_grid_) {
+      *out = latest_local_grid_;
+      return true;
+    }
+    if (have_grid_) {
+      *out = latest_grid_;
+      return true;
+    }
+    return false;
+  }
+
+  /// LOCAL planner: drive to `target` through the local (overwriting) map with
+  /// the small footprint, replanning every few translate steps so fresh
+  /// observations (including cleared false blockages) are used.
+  bool localDriveTo(double tx, double ty, double tol_m, double radius_m)
+  {
+    int iters = 0;
+    int exec_fails = 0;
+    int plan_fails = 0;
+    while (rclcpp::ok()) {
+      updateRobotPoseFromTf();
+      if (std::hypot(current_pos_.x - tx, current_pos_.y - ty) <= tol_m) {
+        return true;
+      }
+      if (++iters > split_max_local_iters_) {
+        RCLCPP_WARN(get_logger(), "Local planner: iteration cap toward (%.2f, %.2f)", tx, ty);
+        return false;
+      }
+      nav_msgs::msg::OccupancyGrid local;
+      if (!copyLocalGrid(&local)) {
+        return false;
+      }
+      auto cfg = makeDiscreteNavConfig();
+      cfg.robot_radius_m = radius_m;
+      cfg.goal_tol_m = tol_m;
+      const auto lp = explorer_mission::planOnOccupancy(
+        local, current_pos_.x, current_pos_.y, current_yaw_deg_, tx, ty, 0.0, cfg);
+      ++split_local_plans_;
+      if (!lp.ok) {
+        ++split_local_plan_fails_;
+        // A fresh depth frame may still be integrating; retry once.
+        if (++plan_fails >= 2) {
+          return false;
+        }
+        rclcpp::sleep_for(std::chrono::milliseconds(400));
+        continue;
+      }
+      plan_fails = 0;
+      const auto chunk = explorer_mission::truncatePlanTranslates(
+        lp.steps, split_replan_translate_steps_);
+      if (chunk.empty()) {
+        return true;
+      }
+      if (!executeDiscretePlan(chunk)) {
+        if (++exec_fails >= 3) {
+          return false;
+        }
+      }
+      // Let the mapper integrate the new view before replanning.
+      rclcpp::sleep_for(std::chrono::milliseconds(250));
+    }
+    return false;
+  }
+
+  /// Follow sparse global waypoints with the local planner. Intermediate
+  /// waypoints the local planner cannot reach are skipped; the final one is
+  /// required.
+  bool followWaypoints(
+    const std::vector<explorer_mission::XY> & wps,
+    double gx, double gy, double final_tol_m, double local_radius_m)
+  {
+    for (std::size_t i = 0; i < wps.size(); ++i) {
+      const bool last = (i + 1 == wps.size());
+      const double tx = last ? gx : wps[i].x;
+      const double ty = last ? gy : wps[i].y;
+      const double tol = last ? final_tol_m : split_waypoint_tol_m_;
+      if (!localDriveTo(tx, ty, tol, local_radius_m)) {
+        if (!last) {
+          ++split_waypoints_skipped_;
+          continue;
+        }
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// GLOBAL planner (prudent footprint, add-only map) -> sparse waypoints ->
+  /// LOCAL planner.
+  bool navigateSplit(double goal_x, double goal_y)
+  {
+    nav_msgs::msg::OccupancyGrid grid;
+    {
+      std::lock_guard<std::mutex> lock(grid_mutex_);
+      if (!have_grid_) {
+        return false;
+      }
+      grid = latest_grid_;
+    }
+    const auto gp = planLattice(grid, goal_x, goal_y);
+    if (!gp.ok) {
+      RCLCPP_WARN(
+        get_logger(), "Split: global plan failed to (%.2f, %.2f) r=%.2f expansions=%zu",
+        goal_x, goal_y, globalRadiusM(), gp.expansions);
+      return false;
+    }
+    const auto poses = explorer_mission::latticePlanPoses(
+      gp.steps, current_pos_.x, current_pos_.y, current_yaw_deg_);
+    auto wps = explorer_mission::thinWaypoints(poses, split_waypoint_spacing_m_);
+    if (wps.empty()) {
+      wps.push_back(explorer_mission::XY{goal_x, goal_y});
+    }
+    ++split_global_plans_;
+    split_waypoints_total_ += static_cast<int>(wps.size());
+    RCLCPP_INFO(
+      get_logger(), "Split: global plan %zu lattice poses -> %zu waypoints -> (%.2f, %.2f)",
+      poses.size(), wps.size(), goal_x, goal_y);
+    return followWaypoints(wps, goal_x, goal_y, discrete_goal_tol_m_, split_local_radius_m_);
+  }
+
+  /// Stuck recovery for the split: deflate the global footprint, overlay the
+  /// local map's current view on the add-only global map, and send the local
+  /// planner waypoints back to a recently visited well-clear pose.
+  bool splitRecovery()
+  {
+    ++split_recovery_attempts_;
+    updateRobotPoseFromTf();
+    nav_msgs::msg::OccupancyGrid global;
+    nav_msgs::msg::OccupancyGrid local;
+    bool have_local = false;
+    {
+      std::lock_guard<std::mutex> lock(grid_mutex_);
+      if (!have_grid_) {
+        return false;
+      }
+      global = latest_grid_;
+      if (have_local_grid_) {
+        local = latest_local_grid_;
+        have_local = true;
+      }
+    }
+    const auto merged = have_local
+      ? explorer_mission::overlayLocalOnGlobal(global, local) : global;
+    explorer_mission::SafeRetreatParams sp;
+    sp.min_clearance_m = split_recovery_min_clearance_m_;
+    sp.min_dist_m = split_recovery_min_dist_m_;
+    sp.max_dist_m = split_recovery_max_dist_m_;
+    const auto targets = explorer_mission::pickSafeRetreatTargets(
+      traversed_xy_, merged,
+      explorer_mission::XY{current_pos_.x, current_pos_.y}, sp);
+    RCLCPP_WARN(
+      get_logger(),
+      "Split recovery: deflate global r %.2f -> %.2f, %zu safe targets (history=%zu)",
+      globalRadiusM(), split_recovery_radius_m_, targets.size(), traversed_xy_.size());
+    publishPhase(
+      "unsticking", statusNodeId(), 0, false,
+      "split recovery: deflated global plan to known-safe pose");
+    for (const auto & t : targets) {
+      auto cfg = makeDiscreteNavConfig();
+      cfg.robot_radius_m = split_recovery_radius_m_;
+      cfg.goal_tol_m = split_waypoint_tol_m_;
+      auto opt = planOptions();
+      opt.stamp_traversed_free = true;
+      opt.traversed_xy = traversed_xy_;
+      const auto gp = explorer_mission::planWithFallbacks(
+        merged, current_pos_.x, current_pos_.y, current_yaw_deg_, t.x, t.y, cfg, opt);
+      if (!gp.ok) {
+        RCLCPP_WARN(
+          get_logger(), "Split recovery: no deflated plan to (%.2f, %.2f)", t.x, t.y);
+        continue;
+      }
+      auto wps = explorer_mission::thinWaypoints(
+        explorer_mission::latticePlanPoses(
+          gp.steps, current_pos_.x, current_pos_.y, current_yaw_deg_),
+        split_waypoint_spacing_m_);
+      if (wps.empty()) {
+        wps.push_back(t);
+      }
+      const double local_r = std::min(split_local_radius_m_, split_recovery_radius_m_);
+      if (followWaypoints(wps, t.x, t.y, split_waypoint_tol_m_, local_r)) {
+        ++split_recovery_success_;
+        RCLCPP_INFO(
+          get_logger(), "Split recovery: reached safe pose (%.2f, %.2f); restoring r=%.2f",
+          t.x, t.y, globalRadiusM());
+        return true;
+      }
+    }
+    return false;
   }
 
   /// NEW-frontier nav fail policy: inaccessible vs stuck recovery.
@@ -1362,11 +1603,17 @@ private:
       "NEW frontier nav fail not definitive inaccessible — treating as stuck "
       "(will thrash then short retreat)");
 
-    publishPhase(
-      "unsticking", statusNodeId(), prior_id, false,
-      "stuck recovery: wall thrash");
-    for (int i = 0; i < unstick_max_attempts_; ++i) {
-      runWallUnstick(i);
+    bool split_back_ok = false;
+    if (gridmap_split_) {
+      split_back_ok = splitRecovery();
+    }
+    if (!split_back_ok) {
+      publishPhase(
+        "unsticking", statusNodeId(), prior_id, false,
+        "stuck recovery: wall thrash");
+      for (int i = 0; i < unstick_max_attempts_; ++i) {
+        runWallUnstick(i);
+      }
     }
 
     updateRobotPoseFromTf();
@@ -1390,22 +1637,25 @@ private:
     publishPhase(
       "backtracking", statusNodeId(), prior_id, false,
       "stuck recovery: short retreat, not full return to previous frontier");
-    applyCostmapInflation(0.0, 0.0);
     // goal_accept_radius defaults to 1 m, which would treat a 1 m retreat as
     // already arrived. Require the robot to actually reach the retreat pose.
     const double retreat_accept_m = std::min(discrete_goal_tol_m_, 0.40);
-    bool back_ok = navigateToPosition(retreat_pose, retreat_pose, retreat_accept_m);
+    bool back_ok = split_back_ok;
     if (!back_ok) {
-      for (int i = 0; i < unstick_max_attempts_ && !back_ok; ++i) {
-        runWallUnstick(i);
-        back_ok = navigateToPosition(retreat_pose, retreat_pose, retreat_accept_m);
+      applyCostmapInflation(0.0, 0.0);
+      back_ok = navigateToPosition(retreat_pose, retreat_pose, retreat_accept_m);
+      if (!back_ok) {
+        for (int i = 0; i < unstick_max_attempts_ && !back_ok; ++i) {
+          runWallUnstick(i);
+          back_ok = navigateToPosition(retreat_pose, retreat_pose, retreat_accept_m);
+        }
       }
+      // Prefer any other visited scan pose over ending the episode.
+      if (!back_ok) {
+        back_ok = navigateToAlternateScanPose(prior_id);
+      }
+      applyCostmapInflation(nav2_inflation_radius_m_, mapper_inflation_m_);
     }
-    // Prefer any other visited scan pose over ending the episode.
-    if (!back_ok) {
-      back_ok = navigateToAlternateScanPose(prior_id);
-    }
-    applyCostmapInflation(nav2_inflation_radius_m_, mapper_inflation_m_);
     updateRobotPoseFromTf();
     // nearPose alone is not a successful return if still wedged — that short-circuit
     // caused seed0 to "return", retry the bad NEW goal, then terminate_stuck.
@@ -1505,10 +1755,15 @@ private:
     nav_msgs::msg::OccupancyGrid grid;
     {
       std::lock_guard<std::mutex> lock(grid_mutex_);
-      if (!have_grid_) {
+      if (gridmap_split_ && have_local_grid_) {
+        // Split: wedge checks use the current (overwriting) local view so a
+        // stale add-only blockage does not make the robot look wedged.
+        grid = latest_local_grid_;
+      } else if (!have_grid_) {
         return std::numeric_limits<double>::infinity();
+      } else {
+        grid = latest_grid_;
       }
-      grid = latest_grid_;
     }
     const auto c = explorer_mission::clearanceToOccupiedM(
       grid, current_pos_.x, current_pos_.y);
@@ -1722,6 +1977,9 @@ private:
       return ok;
     }
 
+    if (gridmap_split_) {
+      return navigateSplit(goal_x, goal_y);
+    }
     // Discrete lattice navigation (hexapod-faithful): plan in DiscreteMove space.
     nav_msgs::msg::OccupancyGrid grid;
     {
@@ -1866,6 +2124,14 @@ private:
         << "  \"stuck_events\": " << stuck_events_ << ",\n"
         << "  \"recovery_success\": " << recovery_success_ << ",\n"
         << "  \"episode_steps\": " << episode_steps_ << ",\n"
+        << "  \"gridmap_split\": " << (gridmap_split_ ? "true" : "false") << ",\n"
+        << "  \"split_global_plans\": " << split_global_plans_ << ",\n"
+        << "  \"split_waypoints_total\": " << split_waypoints_total_ << ",\n"
+        << "  \"split_waypoints_skipped\": " << split_waypoints_skipped_ << ",\n"
+        << "  \"split_local_plans\": " << split_local_plans_ << ",\n"
+        << "  \"split_local_plan_fails\": " << split_local_plan_fails_ << ",\n"
+        << "  \"split_recovery_attempts\": " << split_recovery_attempts_ << ",\n"
+        << "  \"split_recovery_success\": " << split_recovery_success_ << ",\n"
         << "  \"termination_reason\": \"" << reason << "\"\n"
         << "}\n";
   }
@@ -1903,6 +2169,25 @@ private:
   int stuck_events_{0};
   int recovery_success_{0};
   std::vector<std::pair<double, double>> traversed_xy_;
+  bool gridmap_split_{false};
+  std::string local_grid_topic_{"/local_grid_map"};
+  double split_global_radius_m_{-1.0};
+  double split_local_radius_m_{0.12};
+  double split_waypoint_spacing_m_{1.0};
+  double split_waypoint_tol_m_{0.30};
+  int split_replan_translate_steps_{4};
+  int split_max_local_iters_{40};
+  double split_recovery_radius_m_{0.10};
+  double split_recovery_min_clearance_m_{0.35};
+  double split_recovery_min_dist_m_{0.75};
+  double split_recovery_max_dist_m_{6.0};
+  int split_global_plans_{0};
+  int split_waypoints_total_{0};
+  int split_waypoints_skipped_{0};
+  int split_local_plans_{0};
+  int split_local_plan_fails_{0};
+  int split_recovery_attempts_{0};
+  int split_recovery_success_{0};
   double frontier_detection_radius_{50.0};
   double frontier_exclusion_radius_{1.0};
   int min_contour_pixels_{15};
@@ -1943,6 +2228,8 @@ private:
   std::mutex grid_mutex_;
   nav_msgs::msg::OccupancyGrid latest_grid_;
   bool have_grid_{false};
+  nav_msgs::msg::OccupancyGrid latest_local_grid_;
+  bool have_local_grid_{false};
 
   std::mutex costmap_mutex_;
   nav_msgs::msg::OccupancyGrid latest_costmap_;
@@ -1953,6 +2240,7 @@ private:
   bool scores_received_{false};
 
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr grid_sub_;
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr local_grid_sub_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr costmap_sub_;
   rclcpp::Subscription<explorer_msgs::msg::FrontierOpennessScores>::SharedPtr vlm_scores_sub_;
 

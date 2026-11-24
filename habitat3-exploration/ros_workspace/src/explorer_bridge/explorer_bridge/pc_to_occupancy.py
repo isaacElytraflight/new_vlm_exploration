@@ -67,6 +67,7 @@ def integrate_depth_frame(
     wall_height_min: float = DEFAULT_WALL_HEIGHT_MIN_M,
     wall_height_max: float = DEFAULT_WALL_HEIGHT_MAX_M,
     subsample: int = 4,
+    overwrite: bool = False,
 ) -> None:
     """Ray-carve free space from depth; mark occupied only in the wall height band.
 
@@ -77,6 +78,11 @@ def integrate_depth_frame(
     FREE never overwrites OCCUPIED. Two wall-band hits on the same 2D bearing
     (near table + far wall) must both stay occupied even if the farther ray is
     integrated later.
+
+    ``overwrite=True`` is the LOCAL-map mode (global/local grid-map split):
+    the latest frame wins, so a free ray may clear a cell that an OLDER frame
+    marked occupied (false blockage). Cells marked occupied in THIS frame are
+    still protected from this frame's free carve.
     """
     if depth.ndim != 2:
         raise ValueError("depth must be 2-D")
@@ -138,12 +144,15 @@ def integrate_depth_frame(
 
     # Occupied endpoints first, then free carve, so a farther ray cannot paint
     # FREE through a nearer wall-band hit (same frame or a later frame).
+    frame_occ: set[tuple[int, int]] = set()
     for end_x, end_y, mark_occ in prepared:
         if not mark_occ:
             continue
         er, ec = grid.world_to_cell(end_x, end_y)
         if 0 <= er < grid.height and 0 <= ec < grid.width:
             grid.data[er, ec] = OCCUPIED
+            if overwrite:
+                frame_occ.add((er, ec))
 
     for end_x, end_y, mark_occ in prepared:
         er, ec = grid.world_to_cell(end_x, end_y)
@@ -157,5 +166,40 @@ def integrate_depth_frame(
                 continue
             if last is not None and (r, c) == last:
                 grid.data[r, c] = OCCUPIED
+            elif overwrite:
+                if (r, c) not in frame_occ:
+                    grid.data[r, c] = FREE
             elif grid.data[r, c] != OCCUPIED:
                 grid.data[r, c] = FREE
+
+
+def local_window(
+    grid: OccupancyMap,
+    robot_x: float,
+    robot_y: float,
+    window_m: float,
+):
+    """Square crop of ``grid`` centred on the robot (rolling local map).
+
+    Returns ``(data, origin_x, origin_y)`` with cells outside the source grid
+    set to UNKNOWN, or ``None`` for a non-positive window. The crop is aligned
+    to the source grid's cells so local and global cells coincide.
+    """
+    from explorer_bridge.scan_to_occupancy import UNKNOWN
+
+    if window_m <= 0.0:
+        return None
+    n = max(2, int(math.ceil(window_m / grid.resolution)))
+    rr, rc = grid.world_to_cell(robot_x, robot_y)
+    r0 = rr - n // 2
+    c0 = rc - n // 2
+    out = np.full((n, n), UNKNOWN, dtype=np.int8)
+    sr0 = max(0, r0)
+    sc0 = max(0, c0)
+    sr1 = min(grid.height, r0 + n)
+    sc1 = min(grid.width, c0 + n)
+    if sr1 > sr0 and sc1 > sc0:
+        out[sr0 - r0 : sr1 - r0, sc0 - c0 : sc1 - c0] = grid.data[sr0:sr1, sc0:sc1]
+    origin_x = grid.origin_x + c0 * grid.resolution
+    origin_y = grid.origin_y + r0 * grid.resolution
+    return out, origin_x, origin_y

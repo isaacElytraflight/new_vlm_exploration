@@ -40,6 +40,28 @@ def antistuck_params_yaml(profile: Any) -> str:
         f"    step_budget: {int(profile.step_budget)}\n"
         f"    gt_navmesh_check: {_yaml_bool(bool(profile.gt_navmesh_check))}\n"
         f"    discrete_robot_radius_m: {float(profile.discrete_robot_radius_m)}\n"
+    ) + _gridmap_split_yaml(profile)
+
+
+def _gridmap_split_yaml(profile: Any) -> str:
+    """Extra explore keys + a mapper section, only when the split is on.
+
+    With the split off nothing is emitted, so baseline params files are
+    byte-identical to before.
+    """
+    if not bool(getattr(profile, "gridmap_split", False)):
+        return ""
+    return (
+        "    gridmap_split: true\n"
+        f"    split_global_radius_m: {float(profile.split_global_radius_m)}\n"
+        f"    split_local_radius_m: {float(profile.split_local_radius_m)}\n"
+        f"    split_waypoint_spacing_m: {float(profile.split_waypoint_spacing_m)}\n"
+        f"    split_replan_translate_steps: {int(profile.split_replan_translate_steps)}\n"
+        f"    split_recovery_radius_m: {float(profile.split_recovery_radius_m)}\n"
+        "known_pose_pc_mapper:\n"
+        "  ros__parameters:\n"
+        "    publish_local_grid: true\n"
+        f"    local_window_m: {float(profile.local_window_m)}\n"
     )
 
 

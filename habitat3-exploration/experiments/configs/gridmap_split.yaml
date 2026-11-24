@@ -1,0 +1,40 @@
+# Global / local grid-map split vs today's single-map greedy (discrete lattice).
+# Design: docs/GLOBAL_LOCAL_GRIDMAP_DESIGN.md. Same code, one flag.
+#
+#   python3 -m experiments.run_experiment --config experiments/configs/gridmap_split.yaml --fresh
+#
+# greedy_baseline:      single add-only /grid_map, r=0.20 lattice, thrash + short retreat.
+# greedy_gridmap_split: global add-only map (r=0.20) -> 1 m waypoints; local overwrite
+#                       map (r=0.12, 8 m window) for the exact steps; deflated
+#                       (r=0.10) global recovery to a recently visited clear pose.
+
+experiment_id: gridmap_split
+n_runs_per_cell: 5
+timeout_s: 900
+artifact_root: sim/data/experiments
+
+eval:
+  fov_deg: 90
+  reveal_radius_m: 5.0
+
+algorithms:
+  - id: greedy_baseline
+    brain: greedy_nearest
+    gt_navmesh_check: true
+
+  - id: greedy_gridmap_split
+    brain: greedy_nearest
+    gt_navmesh_check: true
+    gridmap_split: true
+    split_local_radius_m: 0.12
+    split_waypoint_spacing_m: 1.0
+    split_replan_translate_steps: 4
+    split_recovery_radius_m: 0.10
+    local_window_m: 8.0
+
+scenes:
+  - JmbYfDe2QKZ
+
+seeds:
+  mode: sequential
+  start: 0

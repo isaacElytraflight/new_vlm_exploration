@@ -29,6 +29,7 @@ from explorer_bridge.pc_to_occupancy import (
     DEFAULT_WALL_HEIGHT_MIN_M,
     depth_content_signature,
     integrate_depth_frame,
+    local_window,
 )
 from explorer_bridge.scan_to_occupancy import (
     OccupancyMap,
@@ -68,6 +69,13 @@ class KnownPosePcMapperNode(Node):
         self.declare_parameter("wall_height_min_m", DEFAULT_WALL_HEIGHT_MIN_M)
         self.declare_parameter("wall_height_max_m", DEFAULT_WALL_HEIGHT_MAX_M)
         self.declare_parameter("subsample", 4)
+        # Global/local grid-map split: also maintain an overwriting LOCAL map
+        # (latest observation wins) published as a rolling window around the
+        # robot. Off by default; /grid_map is unchanged either way.
+        self.declare_parameter("publish_local_grid", False)
+        self.declare_parameter("local_grid_topic", "/local_grid_map")
+        self.declare_parameter("local_window_m", 8.0)
+        self.declare_parameter("local_inflation_m", 0.0)
 
         depth_topic = str(self.get_parameter("depth_topic").value)
         info_topic = str(self.get_parameter("camera_info_topic").value)
@@ -101,6 +109,17 @@ class KnownPosePcMapperNode(Node):
         self._have_info = False
 
         self._grid = OccupancyMap(resolution=resolution, initial_size_m=initial_size)
+        self._publish_local = bool(self.get_parameter("publish_local_grid").value)
+        self._local_window_m = float(self.get_parameter("local_window_m").value)
+        self._local_inflate_cells = inflation_radius_cells(
+            resolution, max(0.0, float(self.get_parameter("local_inflation_m").value))
+        )
+        self._local_grid = (
+            OccupancyMap(resolution=resolution, initial_size_m=initial_size)
+            if self._publish_local
+            else None
+        )
+        self._last_robot_xy: tuple[float, float] | None = None
         self._last_sig: tuple | None = None
         self._last_yaw: float | None = None
         self._odom_by_stamp: OrderedDict[int, tuple[float, float, float]] = OrderedDict()
@@ -113,6 +132,14 @@ class KnownPosePcMapperNode(Node):
             history=HistoryPolicy.KEEP_LAST,
         )
         self._pub = self.create_publisher(OccupancyGrid, grid_topic, map_qos)
+        self._local_pub = None
+        if self._publish_local:
+            local_topic = str(self.get_parameter("local_grid_topic").value)
+            self._local_pub = self.create_publisher(OccupancyGrid, local_topic, map_qos)
+            self.get_logger().info(
+                f"Local overwrite grid ON → {local_topic} "
+                f"(window {self._local_window_m:.1f} m)"
+            )
         self.create_subscription(Odometry, odom_topic, self._odom_cb, 50)
         self.create_subscription(CameraInfo, info_topic, self._info_cb, 10)
         self.create_subscription(Image, depth_topic, self._depth_cb, qos_profile_sensor_data)
@@ -211,6 +238,26 @@ class KnownPosePcMapperNode(Node):
         if not should_integrate:
             return True
 
+        frame_kwargs = dict(
+            robot_x=robot_x,
+            robot_y=robot_y,
+            yaw=yaw,
+            fx=self._fx,
+            fy=self._fy,
+            cx=self._cx,
+            cy=self._cy,
+            range_min=self._range_min,
+            range_max=self._range_max,
+            camera_z=self._camera_z,
+            sensor_far=self._sensor_far,
+            sat_eps=self._sat_eps,
+            wall_height_min=self._wall_height_min,
+            wall_height_max=self._wall_height_max,
+            subsample=self._subsample,
+        )
+        if self._local_grid is not None:
+            integrate_depth_frame(self._local_grid, depth, overwrite=True, **frame_kwargs)
+            self._last_robot_xy = (robot_x, robot_y)
         integrate_depth_frame(
             self._grid,
             depth,
@@ -251,6 +298,34 @@ class KnownPosePcMapperNode(Node):
         published = inflate_occupied(self._grid.data, radius_cells=self._inflate_cells)
         msg.data = published.flatten().tolist()
         self._pub.publish(msg)
+        if self._local_pub is not None and self._local_grid is not None:
+            self._publish_local_window(msg.header)
+
+    def _publish_local_window(self, header: Header) -> None:
+        if self._last_robot_xy is None:
+            return
+        window = local_window(
+            self._local_grid,
+            self._last_robot_xy[0],
+            self._last_robot_xy[1],
+            self._local_window_m,
+        )
+        if window is None:
+            return
+        data, origin_x, origin_y = window
+        msg = OccupancyGrid()
+        msg.header = header
+        info = MapMetaData()
+        info.resolution = self._local_grid.resolution
+        info.width = int(data.shape[1])
+        info.height = int(data.shape[0])
+        info.origin.position.x = origin_x
+        info.origin.position.y = origin_y
+        info.origin.orientation.w = 1.0
+        msg.info = info
+        published = inflate_occupied(data, radius_cells=self._local_inflate_cells)
+        msg.data = published.flatten().tolist()
+        self._local_pub.publish(msg)
 
 
 def main(args=None) -> None:
