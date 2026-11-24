@@ -14,8 +14,9 @@
 #   DP list is empty; 0.15 m blacklist of failed/reached frontiers (Sec. 3.4).
 #   VLM: local Ollama instead of Gemini 2.5 Pro, chosen by container env
 #   (sim/docker/docker-compose.yml): VLM_LOCAL_MODEL (default qwen3-vl:4b-instruct),
-#   VLM_LOCAL_NUM_CTX 16384, session memory VLM_CHOICE_HISTORY_TURNS=10 /
-#   VLM_CHOICE_HISTORY_IMAGES=6 (last 6 decisions keep their map image).
+#   VLM_LOCAL_NUM_CTX 16384, session memory VLM_CHOICE_HISTORY_TURNS=30 /
+#   VLM_CHOICE_HISTORY_IMAGES=2 (last 2 decisions keep their map image; ~1050
+#   tokens per image, 6 pushed decisions to ~20 s).
 # Metric (Sec. 4.1): privileged 5 m / 90 deg FOV reveal; plus distance traveled.
 
 experiment_id: brains_aitha

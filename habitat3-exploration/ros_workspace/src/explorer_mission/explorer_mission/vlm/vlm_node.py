@@ -109,7 +109,7 @@ class VlmNode(Node):
         )
         self._history: list[dict] = []
         self._decisions = 0
-        self._history_turns = int(os.getenv("VLM_CHOICE_HISTORY_TURNS", "10"))
+        self._history_turns = int(os.getenv("VLM_CHOICE_HISTORY_TURNS", "30"))
         self._choice_log = os.getenv("VLM_CHOICE_LOG", "/data/vlm_choices.jsonl")
         self.get_logger().info(
             f"VLM openness server ready (backend={self._backend.name}, model={self._backend.model_label})"
@@ -253,7 +253,7 @@ def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
     # Session memory (thesis: persistent chat). The last VLM_CHOICE_HISTORY_IMAGES
     # turns keep their map image; older turns and all camera views are text only,
     # so the session fits num_ctx on a 6 GB laptop GPU.
-    keep_imgs = int(os.getenv("VLM_CHOICE_HISTORY_IMAGES", "6"))
+    keep_imgs = int(os.getenv("VLM_CHOICE_HISTORY_IMAGES", "2"))
     turn = {"role": "user", "content": (
         f"Decision point {node._decisions}: {n} candidate frontiers"
         + (" (map shown; camera views omitted from memory)." if keep_imgs > 0 and map_b64

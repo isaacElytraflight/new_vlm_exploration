@@ -27,9 +27,10 @@ services:
       VLM_LOCAL_TOP_P: ${VLM_LOCAL_TOP_P:-0.8}
       VLM_LOCAL_TOP_K: ${VLM_LOCAL_TOP_K:-20}
       # Session memory (thesis: persistent chat): last N decisions as text, the
-      # last M of them with their map image.
-      VLM_CHOICE_HISTORY_TURNS: ${VLM_CHOICE_HISTORY_TURNS:-10}
-      VLM_CHOICE_HISTORY_IMAGES: ${VLM_CHOICE_HISTORY_IMAGES:-6}
+      # last M of them with their map image. qwen3-vl costs ~1050 tokens per image at
+      # any size, so M=2 keeps a decision under ~15 s (M=6 hit ~20 s).
+      VLM_CHOICE_HISTORY_TURNS: ${VLM_CHOICE_HISTORY_TURNS:-30}
+      VLM_CHOICE_HISTORY_IMAGES: ${VLM_CHOICE_HISTORY_IMAGES:-2}
       VLM_LOCAL_MAX_EDGE: ${VLM_LOCAL_MAX_EDGE:-512}
       VLM_LOCAL_TIMEOUT_S: ${VLM_LOCAL_TIMEOUT_S:-90}
       VLM_MAX_WORKERS: ${VLM_MAX_WORKERS:-2}
