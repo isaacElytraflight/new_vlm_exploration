@@ -58,7 +58,12 @@ def _gridmap_split_yaml(profile: Any) -> str:
         f"    split_waypoint_spacing_m: {float(profile.split_waypoint_spacing_m)}\n"
         f"    split_replan_translate_steps: {int(profile.split_replan_translate_steps)}\n"
         f"    split_recovery_radius_m: {float(profile.split_recovery_radius_m)}\n"
-        "known_pose_pc_mapper:\n"
+        + (
+            "    split_optimistic_global: true\n"
+            if bool(getattr(profile, "split_optimistic_global", False))
+            else ""
+        )
+        + "known_pose_pc_mapper:\n"
         "  ros__parameters:\n"
         "    publish_local_grid: true\n"
         f"    local_window_m: {float(profile.local_window_m)}\n"

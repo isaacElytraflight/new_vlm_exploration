@@ -7,6 +7,8 @@
 # greedy_gridmap_split: global add-only map (r=0.20) -> 1 m waypoints; local overwrite
 #                       map (r=0.12, 8 m window) for the exact steps; deflated
 #                       (r=0.10) global recovery to a recently visited clear pose.
+# greedy_gridmap_split_opt: split + optimistic global fallback before a frontier
+#                       can be killed (added after seed 2 of the first batch).
 
 experiment_id: gridmap_split
 n_runs_per_cell: 5
@@ -26,6 +28,20 @@ algorithms:
     brain: greedy_nearest
     gt_navmesh_check: true
     gridmap_split: true
+    split_local_radius_m: 0.12
+    split_waypoint_spacing_m: 1.0
+    split_replan_translate_steps: 4
+    split_recovery_radius_m: 0.10
+    local_window_m: 8.0
+
+  # Same split, plus: if the prudent global plan fails, the global planner
+  # goes optimistic (r=0.10 on global+local overlay) and the local planner
+  # tries before the frontier can be judged inaccessible.
+  - id: greedy_gridmap_split_opt
+    brain: greedy_nearest
+    gt_navmesh_check: true
+    gridmap_split: true
+    split_optimistic_global: true
     split_local_radius_m: 0.12
     split_waypoint_spacing_m: 1.0
     split_replan_translate_steps: 4

@@ -129,6 +129,10 @@ public:
       declare_parameter<double>("split_recovery_min_clearance_m", 0.35);
     split_recovery_min_dist_m_ = declare_parameter<double>("split_recovery_min_dist_m", 0.75);
     split_recovery_max_dist_m_ = declare_parameter<double>("split_recovery_max_dist_m", 6.0);
+    // Optimistic global fallback: when the prudent global plan fails, plan the
+    // waypoints on global+local overlay with the deflated footprint and let the
+    // local planner try before the frontier can be judged inaccessible.
+    split_optimistic_global_ = declare_parameter<bool>("split_optimistic_global", false);
     if (gridmap_split_) {
       RCLCPP_INFO(
         get_logger(),
@@ -1409,7 +1413,37 @@ private:
       }
       grid = latest_grid_;
     }
-    const auto gp = planLattice(grid, goal_x, goal_y);
+    auto gp = planLattice(grid, goal_x, goal_y);
+    bool optimistic = false;
+    if (!gp.ok && split_optimistic_global_) {
+      nav_msgs::msg::OccupancyGrid local;
+      bool have_local = false;
+      {
+        std::lock_guard<std::mutex> lock(grid_mutex_);
+        if (have_local_grid_) {
+          local = latest_local_grid_;
+          have_local = true;
+        }
+      }
+      const auto merged = have_local
+        ? explorer_mission::overlayLocalOnGlobal(grid, local) : grid;
+      auto cfg = makeDiscreteNavConfig();
+      cfg.robot_radius_m = split_recovery_radius_m_;
+      auto opt = planOptions();
+      opt.stamp_traversed_free = true;
+      opt.traversed_xy = traversed_xy_;
+      gp = explorer_mission::planWithFallbacks(
+        merged, current_pos_.x, current_pos_.y, current_yaw_deg_,
+        goal_x, goal_y, cfg, opt);
+      if (gp.ok) {
+        optimistic = true;
+        ++split_optimistic_plans_;
+        RCLCPP_WARN(
+          get_logger(),
+          "Split: prudent global plan failed; optimistic (r=%.2f, local overlay) plan ok "
+          "-> (%.2f, %.2f)", split_recovery_radius_m_, goal_x, goal_y);
+      }
+    }
     if (!gp.ok) {
       RCLCPP_WARN(
         get_logger(), "Split: global plan failed to (%.2f, %.2f) r=%.2f expansions=%zu",
@@ -1427,7 +1461,12 @@ private:
     RCLCPP_INFO(
       get_logger(), "Split: global plan %zu lattice poses -> %zu waypoints -> (%.2f, %.2f)",
       poses.size(), wps.size(), goal_x, goal_y);
-    return followWaypoints(wps, goal_x, goal_y, discrete_goal_tol_m_, split_local_radius_m_);
+    const bool ok =
+      followWaypoints(wps, goal_x, goal_y, discrete_goal_tol_m_, split_local_radius_m_);
+    if (ok && optimistic) {
+      ++split_optimistic_success_;
+    }
+    return ok;
   }
 
   /// Stuck recovery for the split: deflate the global footprint, overlay the
@@ -2141,6 +2180,8 @@ private:
         << "  \"split_waypoints_skipped\": " << split_waypoints_skipped_ << ",\n"
         << "  \"split_local_plans\": " << split_local_plans_ << ",\n"
         << "  \"split_local_plan_fails\": " << split_local_plan_fails_ << ",\n"
+        << "  \"split_optimistic_plans\": " << split_optimistic_plans_ << ",\n"
+        << "  \"split_optimistic_success\": " << split_optimistic_success_ << ",\n"
         << "  \"split_recovery_attempts\": " << split_recovery_attempts_ << ",\n"
         << "  \"split_recovery_success\": " << split_recovery_success_ << ",\n"
         << "  \"termination_reason\": \"" << reason << "\"\n"
@@ -2203,6 +2244,9 @@ private:
   int split_local_plan_fails_{0};
   int split_recovery_attempts_{0};
   int split_recovery_success_{0};
+  bool split_optimistic_global_{false};
+  int split_optimistic_plans_{0};
+  int split_optimistic_success_{0};
   double frontier_detection_radius_{50.0};
   double frontier_exclusion_radius_{1.0};
   int min_contour_pixels_{15};

@@ -58,6 +58,7 @@ class ExplorationProfile:
     split_replan_translate_steps: int = 4
     split_recovery_radius_m: float = 0.10
     local_window_m: float = 8.0
+    split_optimistic_global: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -174,6 +175,7 @@ def _overlay_antistuck(base: ExplorationProfile, algo: Mapping[str, Any]) -> Exp
         "stubborn_recovery",
         "gt_navmesh_check",
         "gridmap_split",
+        "split_optimistic_global",
     )
     for key in ints:
         if key in algo and algo[key] is not None:
