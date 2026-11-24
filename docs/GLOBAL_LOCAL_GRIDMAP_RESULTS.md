@@ -74,3 +74,12 @@ the termination column keeps "success" (no accessible frontier left) separate fr
 - 5–6 runs per cell (3 for split_opt). These aren't statistically meaningful differences. 20+ seeds per cell
   would be needed to separate ~0.05 coverage effects at this variance.
 - The event logs are partial for some runs, so the counts come from the explore node's summary JSON.
+
+## Canon (2026-11-23)
+
+After the 50-seed run (`gridmap_split_opt_50_report.md`: 40/48 non-degenerate runs reached ~90%, 8/48 real failures), Isaac declared **split + optimistic global retry** the default nav mode.
+
+- `ExplorationProfile` defaults: `gridmap_split: true`, `split_optimistic_global: true`.
+- `/explore` defaults: `gridmap_split=true`, `split_optimistic_global=true`; mapper `publish_local_grid=true`.
+- Old modes stay selectable per config cell: `gridmap_split: false` (legacy single add-only map; the params file now says so explicitly) or `split_optimistic_global: false` (plain split).
+- Discrete lattice nav unchanged.

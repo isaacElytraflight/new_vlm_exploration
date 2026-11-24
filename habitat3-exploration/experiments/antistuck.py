@@ -50,7 +50,13 @@ def _gridmap_split_yaml(profile: Any) -> str:
     byte-identical to before.
     """
     if not bool(getattr(profile, "gridmap_split", False)):
-        return ""
+        # Split is the node default now, so the legacy single map must be explicit.
+        return (
+            "    gridmap_split: false\n"
+            "known_pose_pc_mapper:\n"
+            "  ros__parameters:\n"
+            "    publish_local_grid: false\n"
+        )
     return (
         "    gridmap_split: true\n"
         f"    split_global_radius_m: {float(profile.split_global_radius_m)}\n"
@@ -61,7 +67,7 @@ def _gridmap_split_yaml(profile: Any) -> str:
         + (
             "    split_optimistic_global: true\n"
             if bool(getattr(profile, "split_optimistic_global", False))
-            else ""
+            else "    split_optimistic_global: false\n"
         )
         + "known_pose_pc_mapper:\n"
         "  ros__parameters:\n"

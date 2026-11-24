@@ -72,7 +72,7 @@ class KnownPosePcMapperNode(Node):
         # Global/local grid-map split: also maintain an overwriting LOCAL map
         # (latest observation wins) published as a rolling window around the
         # robot. Off by default; /grid_map is unchanged either way.
-        self.declare_parameter("publish_local_grid", False)
+        self.declare_parameter("publish_local_grid", True)
         self.declare_parameter("local_grid_topic", "/local_grid_map")
         self.declare_parameter("local_window_m", 8.0)
         self.declare_parameter("local_inflation_m", 0.0)

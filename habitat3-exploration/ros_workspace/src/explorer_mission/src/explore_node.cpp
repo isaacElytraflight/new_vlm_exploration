@@ -115,7 +115,7 @@ public:
     std::remove("/tmp/antistuck_summary.json");
     // Global / local grid-map split (docs/GLOBAL_LOCAL_GRIDMAP_DESIGN.md).
     // Off by default: a flag-free launch is exactly the previous behavior.
-    gridmap_split_ = declare_parameter<bool>("gridmap_split", false);
+    gridmap_split_ = declare_parameter<bool>("gridmap_split", true);
     local_grid_topic_ = declare_parameter<std::string>("local_grid_topic", "/local_grid_map");
     split_global_radius_m_ = declare_parameter<double>("split_global_radius_m", -1.0);
     split_local_radius_m_ = declare_parameter<double>("split_local_radius_m", 0.12);
@@ -132,7 +132,7 @@ public:
     // Optimistic global fallback: when the prudent global plan fails, plan the
     // waypoints on global+local overlay with the deflated footprint and let the
     // local planner try before the frontier can be judged inaccessible.
-    split_optimistic_global_ = declare_parameter<bool>("split_optimistic_global", false);
+    split_optimistic_global_ = declare_parameter<bool>("split_optimistic_global", true);
     if (gridmap_split_) {
       RCLCPP_INFO(
         get_logger(),

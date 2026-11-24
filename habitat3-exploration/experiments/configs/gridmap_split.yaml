@@ -23,11 +23,13 @@ algorithms:
   - id: greedy_baseline
     brain: greedy_nearest
     gt_navmesh_check: true
+    gridmap_split: false   # split+optimistic is the default since 2026-11-23
 
   - id: greedy_gridmap_split
     brain: greedy_nearest
     gt_navmesh_check: true
     gridmap_split: true
+    split_optimistic_global: false
     split_local_radius_m: 0.12
     split_waypoint_spacing_m: 1.0
     split_replan_translate_steps: 4

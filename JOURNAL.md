@@ -6,6 +6,12 @@ Add a new dated section at the top when you work on this repo.
 
 ---
 
+## 2026-11-23 — Split + optimistic global retry is canon
+
+50 seeds on `JmbYfDe2QKZ` (greedy_nearest): 40/48 non-degenerate runs reached ~90%, 8 real failures (3 wedges, 5 false frontier kills). Good enough to move on; `gridmap_split` + `split_optimistic_global` are now the defaults everywhere (profiles, `/explore`, mapper local grid). Legacy modes via `gridmap_split: false` / `split_optimistic_global: false`. Next: compare brains (Aarush thesis protocol, local Ollama VLM).
+
+---
+
 ## 2026-11-02 — Anti-stuck replacement behind ablation flags
 
 **Branch:** `feature/revisit-antistuck`

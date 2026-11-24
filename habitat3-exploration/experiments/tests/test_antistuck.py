@@ -124,11 +124,20 @@ def test_elytra_ui_config_is_one_local_scene_positive():
     assert "experiments/configs/greedy_antistuck_ui.yaml" in project
 
 
-def test_gridmap_split_off_emits_no_split_keys():
-    profile = resolve_algorithm_profile({"id": "greedy_baseline", "brain": "greedy_nearest"})
+def test_split_optimistic_is_default():
+    profile = resolve_algorithm_profile({"id": "greedy", "brain": "greedy_nearest"})
+    assert profile.gridmap_split is True
+    assert profile.split_optimistic_global is True
+    assert "    split_optimistic_global: true\n" in antistuck_params_yaml(profile)
+
+
+def test_gridmap_split_off_is_explicit():
+    profile = resolve_algorithm_profile(
+        {"id": "greedy_baseline", "brain": "greedy_nearest", "gridmap_split": False})
     text = antistuck_params_yaml(profile)
-    assert "gridmap_split" not in text
-    assert "known_pose_pc_mapper" not in text
+    assert "    gridmap_split: false\n" in text
+    assert "    publish_local_grid: false\n" in text
+    assert "split_local_radius_m" not in text
 
 
 def test_gridmap_split_on_emits_explore_and_mapper_keys():

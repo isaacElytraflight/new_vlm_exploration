@@ -51,14 +51,17 @@ class ExplorationProfile:
     gt_navmesh_check: bool = False
     discrete_robot_radius_m: float = 0.20
     # Global/local grid-map split (docs/GLOBAL_LOCAL_GRIDMAP_DESIGN.md).
-    gridmap_split: bool = False
+    # Canon since 2026-11-23: split + optimistic global retry is the default
+    # nav mode. Set gridmap_split / split_optimistic_global false per cell for
+    # the old single map or the plain split.
+    gridmap_split: bool = True
     split_global_radius_m: float = -1.0
     split_local_radius_m: float = 0.12
     split_waypoint_spacing_m: float = 1.0
     split_replan_translate_steps: int = 4
     split_recovery_radius_m: float = 0.10
     local_window_m: float = 8.0
-    split_optimistic_global: bool = False
+    split_optimistic_global: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
