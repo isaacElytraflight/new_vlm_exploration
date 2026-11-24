@@ -1239,6 +1239,7 @@ public:
     max_seen_id_ = 0;
     dp_goal_active_ = false;
     dp_goal_.reset();
+    arrived_dp_.reset();
   }
 
   std::vector<uint32_t> onFrontiersDetected(
@@ -1288,7 +1289,8 @@ public:
   {
     if (dp_goal_active_) {
       dp_goal_active_ = false;
-      return;  // arrived at a DP; it is pruned on the next empty selection
+      arrived_dp_ = dp_goal_;  // pruned on the next selection if no frontiers here
+      return;
     }
     visited_.insert(goal_id);
     blacklist_.push_back(goalPosition(goal_id, pose));
@@ -1318,6 +1320,8 @@ public:
     BrainDecision d;
     robot_ = ctx.robot_pose;
     dp_goal_active_ = false;
+    const std::optional<cv::Point2f> arrived_dp = arrived_dp_;
+    arrived_dp_.reset();
     if (live_.size() > 1) {
       bool known = false;
       for (const auto & p : dps_) {
@@ -1363,6 +1367,10 @@ public:
     }
     // No nearby frontiers: prune the DP we are standing on, backtrack to the nearest.
     eraseDpNear(robot_, config_.choice_dp_merge_radius_m);
+    if (arrived_dp) {
+      // Nav "arrived" within its goal tolerance, which can exceed the merge radius.
+      eraseDpNear(*arrived_dp, 1e-3f);
+    }
     if (dps_.empty()) {
       d.action = BrainAction::kComplete;
       d.detail = "no nearby frontiers and decision point list empty";
@@ -1416,6 +1424,7 @@ private:
   uint32_t max_seen_id_{0};
   bool dp_goal_active_{false};
   std::optional<cv::Point2f> dp_goal_;
+  std::optional<cv::Point2f> arrived_dp_;
 };
 
 }  // namespace
