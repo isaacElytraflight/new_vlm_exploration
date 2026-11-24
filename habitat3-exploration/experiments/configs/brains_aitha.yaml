@@ -1,0 +1,42 @@
+# Brain comparison following Aitha 2025 (UC Berkeley MS thesis, Zakhor lab),
+# "Autonomous Frontier-Based Exploration with High-Level VLM Guidance", Ch. 3-4.
+# Nav is canon: global/local split + optimistic global retry, discrete lattice.
+#
+#   python3 -m experiments.run_experiment experiments/configs/brains_aitha.yaml --fresh
+#
+# greedy_gridmap_split_opt: nearest frontier (thesis "Greedy / Explore Lite"
+#   baseline). Its 50 seeds already exist in
+#   sim/data/experiments/ablation_run_gridmap_split_opt_50/ (not rerun).
+# vlm_aitha: thesis method. Candidates = 5 closest frontiers within 3 m
+#   (contours >= 20 px); >1 candidate = decision point -> one VLM choice from
+#   an annotated top-down map + one camera view per frontier (Sec. 3.3 prompt);
+#   1 candidate -> go; 0 -> backtrack to nearest decision point, done when the
+#   DP list is empty; 0.15 m blacklist of failed/reached frontiers (Sec. 3.4).
+#   VLM: local Ollama (VLM_LOCAL_MODEL, default gemma3:4b) instead of Gemini 2.5 Pro.
+# Metric (Sec. 4.1): privileged 5 m / 90 deg FOV reveal; plus distance traveled.
+
+experiment_id: brains_aitha
+n_runs_per_cell: 1
+timeout_s: 1800
+artifact_root: sim/data/experiments
+
+eval:
+  fov_deg: 90
+  reveal_radius_m: 5.0
+
+algorithms:
+  - id: greedy_gridmap_split_opt
+    brain: greedy_nearest
+    gt_navmesh_check: true
+
+  - id: vlm_aitha
+    brain: vlm_frontier_choice
+    gt_navmesh_check: true
+    min_contour_pixels: 20
+
+scenes:
+  - JmbYfDe2QKZ
+
+seeds:
+  mode: sequential
+  start: 0

@@ -103,6 +103,45 @@ class OllamaBackend:
         except requests.RequestException as exc:
             LOG.warning("Ollama warmup request failed (continuing): %s", exc)
 
+    def query_chat(
+        self,
+        history: Sequence[dict],
+        prompt: str,
+        images: Sequence[CompressedImage],
+        num_predict: int | None = None,
+    ) -> str:
+        """One chat turn with prior text-only turns (persistent session per run)."""
+        image_b64_list = [
+            compressed_to_base64_jpeg(msg, max_edge=self._max_edge) for msg in images
+        ]
+        messages = list(history) + [
+            {"role": "user", "content": prompt, "images": image_b64_list}
+        ]
+        options = {"num_predict": int(num_predict or self._num_predict)}
+        num_ctx = int(os.getenv("VLM_LOCAL_NUM_CTX", "0") or 0)
+        if num_ctx > 0:
+            options["num_ctx"] = num_ctx
+        try:
+            response = requests.post(
+                urljoin(self._base_url + "/", "api/chat"),
+                json={
+                    "model": self._model,
+                    "messages": messages,
+                    "stream": False,
+                    "think": False,
+                    "options": options,
+                },
+                timeout=self._timeout_s,
+            )
+        except requests.RequestException as exc:
+            raise OllamaBackendError(f"Ollama chat request failed: {exc}") from exc
+        if not response.ok:
+            raise OllamaBackendError(
+                f"Ollama chat failed ({response.status_code}): {response.text[:240]}"
+            )
+        message = response.json().get("message", {})
+        return str(message.get("content", "") if isinstance(message, dict) else "")
+
     def query(self, prompt: str, images: Sequence[tuple[str, CompressedImage]]) -> str:
         image_b64_list: list[str] = []
         caption_lines = [prompt, ""]

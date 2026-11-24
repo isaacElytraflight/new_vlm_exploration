@@ -30,6 +30,8 @@
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 #include <std_msgs/msg/string.hpp>
 
 #include <explorer_msgs/action/discrete_move.hpp>
@@ -862,6 +864,8 @@ private:
         }
       }
     }
+    updateRobotPoseFromTf();
+    brain_->setRobotPose(current_pos_);
     const std::vector<uint32_t> new_ids = brain_->onFrontiersDetected(candidates);
     for (const auto & ev : brain_->takeBlacklistEvents()) {
       RCLCPP_INFO(
@@ -929,18 +933,30 @@ private:
     }
 
     const explorer_mission::FrontierTree * tree = brain_->frontierTree();
-    if (!tree) {
+    if (!tree && !brain_->wantsMapImage()) {
       return msg;
     }
 
     updateRobotPoseFromTf();
+    std::vector<cv::Point2f> labeled;
     for (uint32_t child_id : child_ids) {
-      const explorer_mission::TreeNode * node = tree->find(child_id);
-      if (!node) {
-        continue;
+      cv::Point2f fpos;
+      if (tree) {
+        const explorer_mission::TreeNode * node = tree->find(child_id);
+        if (!node) {
+          continue;
+        }
+        fpos = node->position;
+      } else {
+        const auto p = brain_->frontierPosition(child_id);
+        if (!p) {
+          continue;
+        }
+        fpos = *p;
       }
-      const double dx = node->position.x - current_pos_.x;
-      const double dy = node->position.y - current_pos_.y;
+      labeled.push_back(fpos);
+      const double dx = fpos.x - current_pos_.x;
+      const double dy = fpos.y - current_pos_.y;
       double target_yaw_deg = std::atan2(dy, dx) * 180.0 / M_PI;
       while (target_yaw_deg < 0.0) {
         target_yaw_deg += 360.0;
@@ -962,7 +978,91 @@ private:
       msg.images.push_back(cached_images_[best_idx]);
       msg.frontier_ids.push_back(child_id);
     }
+    if (brain_->wantsMapImage() && !msg.frontier_ids.empty()) {
+      // Aitha 2025 Sec. 3.3: annotated top-down map, frontiers labeled 1..N
+      // in the same order as the views.
+      msg.images.push_back(renderChoiceMap(labeled));
+      msg.frontier_ids.push_back(explorer_mission::kVlmMapImageId);
+    }
     return msg;
+  }
+
+  sensor_msgs::msg::CompressedImage renderChoiceMap(const std::vector<cv::Point2f> & frontiers)
+  {
+    sensor_msgs::msg::CompressedImage out;
+    out.format = "jpeg";
+    nav_msgs::msg::OccupancyGrid grid;
+    {
+      std::lock_guard<std::mutex> lock(grid_mutex_);
+      if (!have_grid_) {
+        return out;
+      }
+      grid = latest_grid_;
+    }
+    const int W = static_cast<int>(grid.info.width);
+    const int H = static_cast<int>(grid.info.height);
+    const double res = grid.info.resolution;
+    const double ox = grid.info.origin.position.x;
+    const double oy = grid.info.origin.position.y;
+    int x0 = W, y0 = H, x1 = -1, y1 = -1;
+    for (int y = 0; y < H; ++y) {
+      for (int x = 0; x < W; ++x) {
+        if (grid.data[static_cast<size_t>(y) * W + x] >= 0) {
+          x0 = std::min(x0, x); x1 = std::max(x1, x);
+          y0 = std::min(y0, y); y1 = std::max(y1, y);
+        }
+      }
+    }
+    if (x1 < 0) {
+      return out;
+    }
+    const int m = 10;
+    x0 = std::max(0, x0 - m); y0 = std::max(0, y0 - m);
+    x1 = std::min(W - 1, x1 + m); y1 = std::min(H - 1, y1 + m);
+    const int w = x1 - x0 + 1;
+    const int h = y1 - y0 + 1;
+    cv::Mat img(h, w, CV_8UC3);
+    for (int r = 0; r < h; ++r) {
+      const int gy = y1 - r;  // flip: map +y is image up
+      for (int c = 0; c < w; ++c) {
+        const int8_t v = grid.data[static_cast<size_t>(gy) * W + (x0 + c)];
+        cv::Vec3b col = v < 0 ? cv::Vec3b(128, 128, 128) :
+          (v >= 50 ? cv::Vec3b(0, 0, 0) : cv::Vec3b(255, 255, 255));
+        img.at<cv::Vec3b>(r, c) = col;
+      }
+    }
+    const double s = 640.0 / static_cast<double>(std::max(w, h));
+    cv::Mat big;
+    cv::resize(img, big, cv::Size(), s, s, s >= 1.0 ? cv::INTER_NEAREST : cv::INTER_AREA);
+    auto px = [&](const cv::Point2f & p) {
+      const double gx = (p.x - ox) / res - x0;
+      const double gy = (p.y - oy) / res - y0;
+      return cv::Point(static_cast<int>(gx * s), static_cast<int>((h - 1 - gy) * s));
+    };
+    for (size_t i = 1; i < robot_path_.size(); ++i) {
+      cv::line(big, px(robot_path_[i - 1]), px(robot_path_[i]), cv::Scalar(255, 0, 0), 2);
+    }
+    for (const auto & sp : scan_points_) {
+      cv::circle(big, px(sp), 4, cv::Scalar(0, 200, 0), cv::FILLED);
+    }
+    for (size_t i = 0; i < frontiers.size(); ++i) {
+      const cv::Point c = px(frontiers[i]);
+      cv::circle(big, c, 9, cv::Scalar(200, 0, 200), cv::FILLED);
+      const std::string label = std::to_string(i + 1);
+      cv::putText(big, label, c + cv::Point(-6, 6), cv::FONT_HERSHEY_SIMPLEX, 0.6,
+        cv::Scalar(255, 255, 255), 2);
+      cv::putText(big, label, c + cv::Point(10, -10), cv::FONT_HERSHEY_SIMPLEX, 0.8,
+        cv::Scalar(200, 0, 200), 2);
+    }
+    const cv::Point rc = px(current_pos_);
+    const double yaw = current_yaw_deg_ * M_PI / 180.0;
+    cv::arrowedLine(big, rc, rc + cv::Point(static_cast<int>(22 * std::cos(yaw)),
+      static_cast<int>(-22 * std::sin(yaw))), cv::Scalar(0, 165, 255), 3, cv::LINE_8, 0, 0.35);
+    cv::circle(big, rc, 6, cv::Scalar(0, 0, 255), cv::FILLED);
+    std::vector<uchar> buf;
+    cv::imencode(".jpg", big, buf, {cv::IMWRITE_JPEG_QUALITY, 90});
+    out.data.assign(buf.begin(), buf.end());
+    return out;
   }
 
   bool waitForVlmScores(const std::vector<uint32_t> & expected_ids)
@@ -1067,6 +1167,11 @@ private:
       m.getRPY(roll, pitch, yaw);
       current_yaw_deg_ = yaw * 180.0 / M_PI;
       tf_received_ = true;
+      if (robot_path_.empty() ||
+        explorer_mission::euclideanDist(robot_path_.back(), current_pos_) > 0.05)
+      {
+        robot_path_.push_back(current_pos_);
+      }
     } catch (const tf2::TransformException & ex) {
       RCLCPP_WARN_THROTTLE(
         get_logger(), *get_clock(), 1000,
@@ -1123,6 +1228,7 @@ private:
       cached_orientations_.clear();
     }
     last_scan_position_ = current_pos_;
+    scan_points_.push_back(current_pos_);
     ++counter_;
     publishPhase("scanning", statusNodeId(), 0, false, "rotate_360 done");
   }
@@ -2190,6 +2296,8 @@ private:
 
   int counter_{0};
   Point2f last_scan_position_{-1000.0f, -1000.0f};
+  std::vector<Point2f> robot_path_;
+  std::vector<Point2f> scan_points_;
   Point2f current_pos_{0.0f, 0.0f};
   double current_yaw_deg_{0.0};
   bool tf_received_{false};

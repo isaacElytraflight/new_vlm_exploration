@@ -13,6 +13,7 @@ CANONICAL_BRAINS = frozenset(
         "greedy_nearest",
         "vlm_frontier_graph",
         "vlm_choice_dijkstra",
+        "vlm_frontier_choice",
     }
 )
 
@@ -23,6 +24,8 @@ BRAIN_ALIASES: Dict[str, str] = {
     "greedy_nearest": "greedy_nearest",
     "vlm_frontier_graph": "vlm_frontier_graph",
     "vlm_choice_dijkstra": "vlm_choice_dijkstra",
+    "vlm_frontier_choice": "vlm_frontier_choice",
+    "aitha_vlm": "vlm_frontier_choice",
 }
 
 
@@ -62,6 +65,8 @@ class ExplorationProfile:
     split_recovery_radius_m: float = 0.10
     local_window_m: float = 8.0
     split_optimistic_global: bool = True
+    # 0 keeps the node default (15 px). Aitha 2025 uses 20.
+    min_contour_pixels: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -108,6 +113,8 @@ def default_profile_for_brain(brain_id: str) -> ExplorationProfile:
         "greedy_nearest": "True nearest-frontier greedy (brain-only cell).",
         "vlm_frontier_graph": "Frontier graph + numeric VLM (Euclidean kNN cost v1).",
         "vlm_choice_dijkstra": "Dijkstra neighborhood + VLM choice log (score-argmax v1).",
+        "vlm_frontier_choice": "Aitha 2025: VLM picks 1 of <=5 frontiers within 3 m "
+        "from map + views; DP-list backtracking; 0.15 m blacklist.",
     }
     return ExplorationProfile(
         id=f"brain:{nid}",
@@ -159,6 +166,7 @@ def _overlay_antistuck(base: ExplorationProfile, algo: Mapping[str, Any]) -> Exp
         "forward_fail_trigger",
         "step_budget",
         "split_replan_translate_steps",
+        "min_contour_pixels",
     )
     floats = (
         "optimistic_inflation_m",

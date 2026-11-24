@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
 import os
+import re
+import time
 
 import rclpy
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
@@ -56,6 +59,38 @@ OPENNESS_PROMPT = (
 )
 
 
+# Aitha 2025, Sec. 3.3 (verbatim task prompt), plus a legend for our renderer.
+MAP_IMAGE_ID = 0xFFFFFFFF
+CHOICE_TASK_PROMPT = (
+    "You are an autonomous exploration robot. Your goal is to map the environment "
+    "efficiently and completely. Based on the provided map, which labeled frontier "
+    "should you explore next to best achieve this goal? Please provide only the "
+    "number of your chosen frontier."
+)
+
+
+def build_choice_prompt(n: int, decision_index: int) -> str:
+    return (
+        f"Decision point {decision_index}. "
+        "Image 1 is the current top-down 2D occupancy map: white = free, black = "
+        "obstacle, gray = unknown. The blue line is your path so far, green dots are "
+        "places where you did a 360-degree scan, the red dot is you and the orange "
+        f"arrow is your heading. Purple circles labeled 1 to {n} are the candidate "
+        "frontiers (boundaries between known free space and unknown space). "
+        f"Images 2 to {n + 1} are camera views facing frontiers 1 to {n}, in order.\n\n"
+        + CHOICE_TASK_PROMPT
+        + f" Answer with one integer from 1 to {n}."
+    )
+
+
+def parse_choice(text: str, n: int) -> int | None:
+    for match in re.finditer(r"\d+", text or ""):
+        value = int(match.group(0))
+        if 1 <= value <= n:
+            return value
+    return None
+
+
 class VlmNode(Node):
     def __init__(self) -> None:
         super().__init__("vlm_server")
@@ -72,6 +107,10 @@ class VlmNode(Node):
             goal_callback=self.goal_callback,
             cancel_callback=self.cancel_callback,
         )
+        self._history: list[dict] = []
+        self._decisions = 0
+        self._history_turns = int(os.getenv("VLM_CHOICE_HISTORY_TURNS", "10"))
+        self._choice_log = os.getenv("VLM_CHOICE_LOG", "/data/vlm_choices.jsonl")
         self.get_logger().info(
             f"VLM openness server ready (backend={self._backend.name}, model={self._backend.model_label})"
         )
@@ -120,6 +159,9 @@ class VlmNode(Node):
         feedback.status = 1
         goal_handle.publish_feedback(feedback)
 
+        if MAP_IMAGE_ID in [int(f) for f in goal.frontier_ids]:
+            return self._execute_choice(goal_handle, goal, feedback)
+
         scores_by_id: dict[int, int] = {}
         reasonings_by_id: dict[int, str] = {}
         # Ollama on a laptop cannot sustain 8 concurrent VL requests — that caused
@@ -154,6 +196,103 @@ class VlmNode(Node):
             result.reasonings.append(str(reasonings_by_id.get(int(fid), "")))
         goal_handle.succeed()
         return result
+
+
+def _spawn_seed() -> str:
+    try:
+        with open("/data/spawn_seed.txt", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
+    """One VLM choice per decision point (Aitha 2025, Sec. 3.3)."""
+    ids = [int(f) for f in goal.frontier_ids]
+    map_img = goal.images[ids.index(MAP_IMAGE_ID)]
+    views = [(fid, img) for fid, img in zip(ids, goal.images) if fid != MAP_IMAGE_ID]
+    n = len(views)
+    node._decisions += 1
+    prompt = build_choice_prompt(n, node._decisions)
+    started = time.perf_counter()
+    raw = ""
+    error = ""
+    choice = None
+    query_chat = getattr(node._backend, "query_chat", None)
+    try:
+        if query_chat is not None:
+            raw = query_chat(node._history, prompt, [map_img] + [img for _, img in views],
+                             num_predict=int(os.getenv("VLM_CHOICE_NUM_PREDICT", "24")))
+        else:
+            raw = node._backend.query(
+                prompt,
+                [("Image 1: map.", map_img)]
+                + [(f"Image {i + 2}: frontier {i + 1}.", img) for i, (_, img) in enumerate(views)],
+            )
+        choice = parse_choice(raw, n)
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    latency = time.perf_counter() - started
+    fallback = choice is None
+    if fallback:
+        choice = 1  # nearest (views are sorted nearest-first)
+    chosen_id = views[choice - 1][0]
+    # Persistent session memory: text of earlier turns (images not resent).
+    # Compact text so the session fits a 4k context on a 6 GB laptop GPU.
+    node._history.append({"role": "user", "content": (
+        f"Decision point {node._decisions}: {n} candidate frontiers "
+        "(map and camera views omitted from memory)."
+    )})
+    node._history.append({"role": "assistant", "content": str(choice)})
+    if node._history_turns > 0:
+        node._history = node._history[-2 * node._history_turns:]
+    record = {
+        "t": time.time(), "seed": _spawn_seed(), "decision": node._decisions,
+        "n_candidates": n, "choice": choice, "chosen_id": chosen_id,
+        "fallback": fallback, "latency_s": round(latency, 3), "raw": raw[:200],
+        "error": error[:200], "model": node._backend.model_label,
+    }
+    dump_n = int(os.getenv("VLM_CHOICE_DUMP_FIRST", "3"))
+    if node._decisions <= dump_n:
+        try:
+            dump_dir = os.getenv("VLM_CHOICE_DUMP_DIR", "/data/vlm_debug")
+            os.makedirs(dump_dir, exist_ok=True)
+            stem = f"{dump_dir}/seed{record['seed'] or 'x'}_d{node._decisions}"
+            with open(f"{stem}_map.jpg", "wb") as fh:
+                fh.write(bytes(map_img.data))
+            for i, (_, img) in enumerate(views):
+                with open(f"{stem}_view{i + 1}.jpg", "wb") as fh:
+                    fh.write(bytes(img.data))
+        except OSError:
+            pass
+    try:
+        with open(node._choice_log, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+    except OSError:
+        pass
+    node.get_logger().info(
+        f"VLM_CHOICE decision={node._decisions} n={n} choice={choice} "
+        f"id={chosen_id} fallback={fallback} latency_s={latency:.2f} raw={raw[:80]!r}"
+    )
+    result = RateFrontierOpenness.Result()
+    partial = FrontierOpennessScores()
+    for fid, _ in views:
+        score = 5 if fid == chosen_id else 1
+        reasoning = "vlm choice" if fid == chosen_id else ""
+        result.frontier_ids.append(fid)
+        result.scores.append(score)
+        result.reasonings.append(reasoning)
+        partial.frontier_ids.append(fid)
+        partial.scores.append(score)
+        partial.reasonings.append(reasoning)
+    node._scores_pub.publish(partial)
+    feedback.status = 2
+    goal_handle.publish_feedback(feedback)
+    goal_handle.succeed()
+    return result
+
+
+VlmNode._execute_choice = _execute_choice_impl
 
 
 def main(args=None) -> None:

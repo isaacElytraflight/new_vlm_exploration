@@ -19,7 +19,9 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       VLM_BACKEND: ${VLM_BACKEND:-local}
       VLM_OLLAMA_URL: ${VLM_OLLAMA_URL:-http://host.docker.internal:11434}
-      VLM_LOCAL_MODEL: ${VLM_LOCAL_MODEL:-qwen2.5vl:3b}
+      # gemma3:4b: 256 tokens/image, ~3.8 GB VRAM, fits next to Habitat on a 6 GB GPU.
+      # (qwen2.5vl:3b overflows a 4k context with map + 5 views.)
+      VLM_LOCAL_MODEL: ${VLM_LOCAL_MODEL:-gemma3:4b}
       VLM_LOCAL_MAX_EDGE: ${VLM_LOCAL_MAX_EDGE:-512}
       VLM_LOCAL_TIMEOUT_S: ${VLM_LOCAL_TIMEOUT_S:-90}
       VLM_MAX_WORKERS: ${VLM_MAX_WORKERS:-2}

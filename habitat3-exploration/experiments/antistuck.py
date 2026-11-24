@@ -40,6 +40,11 @@ def antistuck_params_yaml(profile: Any) -> str:
         f"    step_budget: {int(profile.step_budget)}\n"
         f"    gt_navmesh_check: {_yaml_bool(bool(profile.gt_navmesh_check))}\n"
         f"    discrete_robot_radius_m: {float(profile.discrete_robot_radius_m)}\n"
+        + (
+            f"    min_contour_pixels: {int(profile.min_contour_pixels)}\n"
+            if int(getattr(profile, "min_contour_pixels", 0) or 0) > 0
+            else ""
+        )
     ) + _gridmap_split_yaml(profile)
 
 

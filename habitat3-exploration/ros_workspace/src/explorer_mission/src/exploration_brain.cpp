@@ -1155,6 +1155,269 @@ private:
   cv::Point2f start_pose_{0.f, 0.f};
 };
 
+
+/// Aitha 2025 (UC Berkeley MS thesis), Ch. 3: VLM-guided frontier selection.
+/// - candidates: the N closest frontiers within R of the robot (Sec. 3.2)
+/// - >1 candidate: decision point (DP) -> one VLM choice from map + views
+/// - 1 candidate: go there without the VLM
+/// - 0 candidates: backtrack to the nearest DP (Euclidean); a DP with no
+///   frontiers on arrival is removed; done when the DP list is empty (Sec. 3.4)
+/// - blacklist: midpoints of failed and of reached frontiers; any frontier
+///   within r of a blacklisted point is ignored (Sec. 3.4)
+class VlmFrontierChoiceBrain final : public ExplorationBrain
+{
+public:
+  explicit VlmFrontierChoiceBrain(const ExplorationBrainConfig & config)
+  : config_(config) {}
+
+  std::string id() const override {return "vlm_frontier_choice";}
+  bool wantsVlmScores() const override {return true;}
+  bool usesFrontierTree() const override {return false;}
+  bool wantsMapImage() const override {return true;}
+  void setConfig(const ExplorationBrainConfig & config) override {config_ = config;}
+  void setRobotPose(const cv::Point2f & pose) override {robot_ = pose;}
+
+  std::optional<cv::Point2f> frontierPosition(uint32_t id) const override
+  {
+    for (const auto & f : live_) {
+      if (f.id == id) {
+        return f.position;
+      }
+    }
+    return std::nullopt;
+  }
+
+  std::vector<uint32_t> visitedIds() const override
+  {
+    return std::vector<uint32_t>(visited_.begin(), visited_.end());
+  }
+  std::vector<uint32_t> liveFrontierIds() const override
+  {
+    std::vector<uint32_t> out;
+    for (const auto & f : live_) {
+      out.push_back(f.id);
+    }
+    return out;
+  }
+  bool isVisited(uint32_t id) const override {return visited_.count(id) != 0;}
+  bool isDead(uint32_t id) const override {return dead_.count(id) != 0;}
+
+  std::vector<BrainVizNode> vizNodes() const override
+  {
+    std::vector<BrainVizNode> out;
+    for (const auto & f : live_) {
+      BrainVizNode n;
+      n.id = f.id;
+      n.position = f.position;
+      const auto it = scores_.find(f.id);
+      n.openness_score = it == scores_.end() ? 255 : it->second;
+      out.push_back(n);
+    }
+    return out;
+  }
+
+  std::optional<VlmChoiceRecord> takePendingVlmChoice() override
+  {
+    if (!pending_choice_) {
+      return std::nullopt;
+    }
+    VlmChoiceRecord out = *pending_choice_;
+    pending_choice_.reset();
+    return out;
+  }
+
+  void onEpisodeStart(const cv::Point2f & start_pose) override
+  {
+    live_.clear();
+    visited_.clear();
+    dead_.clear();
+    blacklist_.clear();
+    dps_.clear();
+    scores_.clear();
+    pending_choice_.reset();
+    robot_ = start_pose;
+    max_seen_id_ = 0;
+    dp_goal_active_ = false;
+    dp_goal_.reset();
+  }
+
+  std::vector<uint32_t> onFrontiersDetected(
+    const std::vector<FrontierCandidate> & frontiers) override
+  {
+    live_.clear();
+    scores_.clear();
+    for (const auto & f : frontiers) {
+      max_seen_id_ = std::max(max_seen_id_, f.id);
+      if (poseNearAny(f.position, blacklist_, config_.choice_blacklist_radius_m)) {
+        continue;
+      }
+      if (euclidean(f.position, robot_) > config_.choice_radius_m) {
+        continue;
+      }
+      live_.push_back(f);
+    }
+    std::sort(live_.begin(), live_.end(), [&](const auto & a, const auto & b) {
+      return euclidean(a.position, robot_) < euclidean(b.position, robot_);
+    });
+    const size_t cap = static_cast<size_t>(std::max(1, config_.choice_max_frontiers));
+    if (live_.size() > cap) {
+      live_.resize(cap);
+    }
+    if (live_.size() < 2) {
+      return {};  // no decision point: no VLM call
+    }
+    std::vector<uint32_t> ids;
+    for (const auto & f : live_) {
+      ids.push_back(f.id);
+    }
+    return ids;
+  }
+
+  void onVlmScores(const std::unordered_map<uint32_t, uint8_t> & scores) override
+  {
+    for (const auto & e : scores) {
+      if (e.first != kVlmMapImageId) {
+        scores_[e.first] = e.second;
+      }
+    }
+  }
+
+  void softFailUnrated(uint8_t /*score*/) override {}
+
+  void onArrived(uint32_t goal_id, const cv::Point2f & pose) override
+  {
+    if (dp_goal_active_) {
+      dp_goal_active_ = false;
+      return;  // arrived at a DP; it is pruned on the next empty selection
+    }
+    visited_.insert(goal_id);
+    blacklist_.push_back(goalPosition(goal_id, pose));
+    eraseLive(goal_id);
+  }
+
+  void onNavFailed(uint32_t goal_id, bool mark_dead) override
+  {
+    if (dp_goal_active_) {
+      dp_goal_active_ = false;
+      if (dp_goal_) {
+        eraseDpNear(*dp_goal_, 1e-3f);
+      }
+      return;
+    }
+    if (mark_dead) {
+      dead_.insert(goal_id);
+      if (auto p = frontierPosition(goal_id)) {
+        blacklist_.push_back(*p);
+      }
+    }
+    eraseLive(goal_id);
+  }
+
+  BrainDecision selectNextGoal(const BrainContext & ctx) override
+  {
+    BrainDecision d;
+    robot_ = ctx.robot_pose;
+    dp_goal_active_ = false;
+    if (live_.size() > 1) {
+      bool known = false;
+      for (const auto & p : dps_) {
+        if (euclidean(p, robot_) <= config_.choice_dp_merge_radius_m) {
+          known = true;
+          break;
+        }
+      }
+      if (!known) {
+        dps_.push_back(robot_);
+      }
+      const FrontierCandidate * best = &live_.front();  // nearest = fallback
+      int best_score = -1;
+      for (const auto & f : live_) {
+        const auto it = scores_.find(f.id);
+        const int s = it == scores_.end() ? -1 : static_cast<int>(it->second);
+        if (s > best_score) {
+          best_score = s;
+          best = &f;
+        }
+      }
+      VlmChoiceRecord rec;
+      rec.selected_frontier_id = best->id;
+      for (const auto & f : live_) {
+        rec.candidate_ids.push_back(f.id);
+      }
+      rec.prompt = "decision point: " + std::to_string(live_.size()) + " frontiers";
+      rec.response = best_score >= 0 ? "vlm choice" : "no VLM answer: nearest fallback";
+      pending_choice_ = rec;
+      d.action = BrainAction::kNavigateTo;
+      d.goal_id = best->id;
+      d.goal = best->position;
+      d.detail = std::string("vlm choice dp=") + std::to_string(dps_.size()) +
+        (best_score >= 0 ? "" : " (fallback nearest)");
+      return d;
+    }
+    if (live_.size() == 1) {
+      d.action = BrainAction::kNavigateTo;
+      d.goal_id = live_.front().id;
+      d.goal = live_.front().position;
+      d.detail = "single frontier (no VLM)";
+      return d;
+    }
+    // No nearby frontiers: prune the DP we are standing on, backtrack to the nearest.
+    eraseDpNear(robot_, config_.choice_dp_merge_radius_m);
+    if (dps_.empty()) {
+      d.action = BrainAction::kComplete;
+      d.detail = "no nearby frontiers and decision point list empty";
+      return d;
+    }
+    auto it = std::min_element(dps_.begin(), dps_.end(), [&](const auto & a, const auto & b) {
+      return euclidean(a, robot_) < euclidean(b, robot_);
+    });
+    dp_goal_ = *it;
+    dp_goal_active_ = true;
+    d.action = BrainAction::kNavigateTo;
+    d.goal_id = ++max_seen_id_ + 1000;  // fresh id so the detect key changes
+    max_seen_id_ = d.goal_id;
+    d.goal = *it;
+    d.detail = "backtrack to nearest decision point (" + std::to_string(dps_.size()) + " left)";
+    return d;
+  }
+
+private:
+  cv::Point2f goalPosition(uint32_t id, const cv::Point2f & fallback) const
+  {
+    if (auto p = frontierPosition(id)) {
+      return *p;
+    }
+    return fallback;
+  }
+
+  void eraseLive(uint32_t id)
+  {
+    live_.erase(
+      std::remove_if(live_.begin(), live_.end(), [id](const auto & f) {return f.id == id;}),
+      live_.end());
+  }
+
+  void eraseDpNear(const cv::Point2f & p, float r)
+  {
+    dps_.erase(
+      std::remove_if(dps_.begin(), dps_.end(), [&](const auto & q) {return euclidean(p, q) <= r;}),
+      dps_.end());
+  }
+
+  ExplorationBrainConfig config_;
+  std::vector<FrontierCandidate> live_;
+  std::unordered_map<uint32_t, uint8_t> scores_;
+  std::unordered_set<uint32_t> visited_;
+  std::unordered_set<uint32_t> dead_;
+  std::vector<cv::Point2f> blacklist_;
+  std::vector<cv::Point2f> dps_;
+  std::optional<VlmChoiceRecord> pending_choice_;
+  cv::Point2f robot_{0.f, 0.f};
+  uint32_t max_seen_id_{0};
+  bool dp_goal_active_{false};
+  std::optional<cv::Point2f> dp_goal_;
+};
+
 }  // namespace
 
 std::unique_ptr<ExplorationBrain> createExplorationBrain(
@@ -1172,6 +1435,9 @@ std::unique_ptr<ExplorationBrain> createExplorationBrain(
   }
   if (brain_id == "vlm_choice_dijkstra") {
     return std::make_unique<VlmChoiceDijkstraBrain>(config);
+  }
+  if (brain_id == "vlm_frontier_choice" || brain_id == "aitha_vlm") {
+    return std::make_unique<VlmFrontierChoiceBrain>(config);
   }
   throw std::invalid_argument("Unknown exploration brain id: " + brain_id);
 }

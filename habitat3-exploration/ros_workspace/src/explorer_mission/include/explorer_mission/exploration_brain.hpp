@@ -68,6 +68,13 @@ struct ExplorationBrainConfig
   float greedy_clearance_weight{0.f};
   /// Skip frontiers closer to occupied cells than this. 0 disables the floor.
   float greedy_min_clearance_m{0.f};
+  /// vlm_frontier_choice (Aitha 2025, Sec. 3.2-3.4): only the N closest
+  /// frontiers within R are candidates; blacklist radius around failed or
+  /// reached frontier midpoints; decision points merged within dp radius.
+  float choice_radius_m{3.0f};
+  int choice_max_frontiers{5};
+  float choice_blacklist_radius_m{0.15f};
+  float choice_dp_merge_radius_m{0.5f};
 };
 
 struct GraphEdge
@@ -155,10 +162,24 @@ public:
   virtual std::vector<BlacklistEvent> takeBlacklistEvents() {return {};}
 
   virtual BrainDecision selectNextGoal(const BrainContext & ctx) = 0;
+
+  /// Robot pose at detection time (brains that filter by distance).
+  virtual void setRobotPose(const cv::Point2f & /*pose*/) {}
+  /// Frontier position for VLM image matching when there is no tree.
+  virtual std::optional<cv::Point2f> frontierPosition(uint32_t /*id*/) const
+  {
+    return std::nullopt;
+  }
+  /// True if the VLM request should carry an annotated top-down map image
+  /// (one VLM choice per decision point instead of per-frontier openness).
+  virtual bool wantsMapImage() const {return false;}
 };
 
+/// Frontier id used for the annotated map image inside a FrontierViews batch.
+constexpr uint32_t kVlmMapImageId = 0xFFFFFFFFu;
+
 /// Factory: `vlm_tree_dfs` (+ alias `vlm_dfs`), `greedy_nearest`,
-/// `vlm_frontier_graph`, `vlm_choice_dijkstra`.
+/// `vlm_frontier_graph`, `vlm_choice_dijkstra`, `vlm_frontier_choice` (Aitha 2025).
 std::unique_ptr<ExplorationBrain> createExplorationBrain(
   const std::string & brain_id,
   const ExplorationBrainConfig & config = {});
