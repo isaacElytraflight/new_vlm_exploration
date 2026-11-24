@@ -1167,17 +1167,28 @@ private:
 class VlmFrontierChoiceBrain final : public ExplorationBrain
 {
 public:
-  explicit VlmFrontierChoiceBrain(const ExplorationBrainConfig & config, bool global_fallback = false)
-  : config_(config), global_fallback_(global_fallback) {}
+  explicit VlmFrontierChoiceBrain(
+    const ExplorationBrainConfig & config, bool global_fallback = false, bool no_radius = false)
+  : config_(config), global_fallback_(global_fallback), no_radius_(no_radius)
+  {
+    applyNoRadius();
+  }
 
   std::string id() const override
   {
+    if (no_radius_) {
+      return "vlm_frontier_choice_norad";
+    }
     return global_fallback_ ? "vlm_frontier_choice_global" : "vlm_frontier_choice";
   }
   bool wantsVlmScores() const override {return true;}
   bool usesFrontierTree() const override {return false;}
   bool wantsMapImage() const override {return true;}
-  void setConfig(const ExplorationBrainConfig & config) override {config_ = config;}
+  void setConfig(const ExplorationBrainConfig & config) override
+  {
+    config_ = config;
+    applyNoRadius();
+  }
   void setRobotPose(const cv::Point2f & pose) override {robot_ = pose;}
 
   std::optional<cv::Point2f> frontierPosition(uint32_t id) const override
@@ -1385,6 +1396,12 @@ public:
       d.detail = "single frontier (no VLM)";
       return d;
     }
+    if (no_radius_) {
+      // Candidates already span the whole map: nothing left anywhere = done.
+      d.action = BrainAction::kComplete;
+      d.detail = "no live frontiers (norad)";
+      return d;
+    }
     // No nearby frontiers: prune the DP we are standing on, backtrack to the nearest.
     eraseDpNear(robot_, config_.choice_dp_merge_radius_m);
     if (arrived_dp) {
@@ -1410,6 +1427,13 @@ public:
   }
 
 private:
+  void applyNoRadius()
+  {
+    if (no_radius_) {
+      config_.choice_radius_m = std::numeric_limits<float>::infinity();
+    }
+  }
+
   cv::Point2f goalPosition(uint32_t id, const cv::Point2f & fallback) const
   {
     if (auto p = frontierPosition(id)) {
@@ -1446,6 +1470,7 @@ private:
   std::optional<cv::Point2f> dp_goal_;
   std::optional<cv::Point2f> arrived_dp_;
   bool global_fallback_{false};
+  bool no_radius_{false};
   bool global_mode_{false};
 };
 
@@ -1469,6 +1494,9 @@ std::unique_ptr<ExplorationBrain> createExplorationBrain(
   }
   if (brain_id == "vlm_frontier_choice" || brain_id == "aitha_vlm") {
     return std::make_unique<VlmFrontierChoiceBrain>(config);
+  }
+  if (brain_id == "vlm_frontier_choice_norad") {
+    return std::make_unique<VlmFrontierChoiceBrain>(config, false, /*no_radius=*/true);
   }
   if (brain_id == "vlm_frontier_choice_global") {
     return std::make_unique<VlmFrontierChoiceBrain>(config, /*global_fallback=*/true);

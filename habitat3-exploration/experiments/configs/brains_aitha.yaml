@@ -43,6 +43,15 @@ algorithms:
     gt_navmesh_check: true
     min_contour_pixels: 20
 
+  # Isaac 2026-11-24: drop the thesis' 3 m candidate radius (arbitrary, not
+  # part of the paper's VLM argument). Candidates = 5 closest frontiers anywhere
+  # (Euclidean, as in the thesis ranking); everything else unchanged. The run
+  # ends when no live frontier is left (DP backtracking is moot without a radius).
+  - id: vlm_aitha_norad
+    brain: vlm_frontier_choice_norad
+    gt_navmesh_check: true
+    min_contour_pixels: 20
+
 scenes:
   - JmbYfDe2QKZ
 
