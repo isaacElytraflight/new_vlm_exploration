@@ -48,6 +48,11 @@ def load(campaign: Path):
                     if s.get("gridmap_split")
                     else "-"
                 ),
+                "opt": (
+                    f"{s.get('split_optimistic_success', 0)}/{s.get('split_optimistic_plans', 0)}"
+                    if "split_optimistic_plans" in s and s.get("gridmap_split")
+                    else "-"
+                ),
                 "wp_skip": (
                     f"{s.get('split_waypoints_skipped', 0)}/{s.get('split_waypoints_total', 0)}"
                     if s.get("gridmap_split")
@@ -79,15 +84,15 @@ def main(argv):
     out.append(
         "| cell | seed | coverage | termination | early? | steps | wall s | stuck events | "
         "NEW retried OK after recovery | split recov ok/try | frontiers killed | soft-skipped | "
-        "inaccessible verdicts | false-unreachable (navmesh) | waypoints skipped/total |"
+        "inaccessible verdicts | false-unreachable (navmesh) | optimistic global ok/plans | waypoints skipped/total |"
     )
-    out.append("|" + "---|" * 15)
+    out.append("|" + "---|" * 16)
     for r in sorted(rows, key=lambda r: (r["seed"], r["cell"])):
         out.append(
             f"| {r['cell']} | {r['seed']} | {r['cov']:.3f} | {r['reason']} | "
             f"{'yes' if r['early'] else 'no'} | {fmt(r['steps'])} | {fmt(r['wall_s'], 0)} | "
             f"{fmt(r['stuck'])} | {fmt(r['recov'])} | {r['split_rec']} | {fmt(r['killed'])} | "
-            f"{fmt(r['soft'])} | {fmt(r['inacc'])} | {fmt(r['false_unr'])} | {r['wp_skip']} |"
+            f"{fmt(r['soft'])} | {fmt(r['inacc'])} | {fmt(r['false_unr'])} | {r['opt']} | {r['wp_skip']} |"
         )
     out.append("")
     out.append(
