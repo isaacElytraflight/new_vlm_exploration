@@ -580,12 +580,55 @@ public:
     return out;
   }
 
+  void setEpisodeStep(int step) override {episode_step_ = step;}
+
+  void tickBlacklist(
+    int step,
+    const std::function<uint64_t(float, float)> & local_hash) override
+  {
+    episode_step_ = step;
+    if (config_.blacklist_readmit_steps <= 0) {
+      return;
+    }
+    const BlacklistConfig bcfg = blacklistConfig();
+    for (auto & entry : blacklist_) {
+      const uint64_t hash = local_hash ? local_hash(entry.x, entry.y) : 0;
+      if (auto ev = maybeReadmit(entry, step, hash, bcfg)) {
+        blacklist_events_.push_back(*ev);
+      }
+    }
+  }
+
+  int pendingReadmitCount() const override
+  {
+    if (config_.blacklist_readmit_steps <= 0) {
+      return 0;
+    }
+    int pending = 0;
+    for (const auto & entry : blacklist_) {
+      if (entry.active && !entry.permanent) {
+        ++pending;
+      }
+    }
+    return pending;
+  }
+
+  std::vector<BlacklistEvent> takeBlacklistEvents() override
+  {
+    std::vector<BlacklistEvent> out;
+    out.swap(blacklist_events_);
+    return out;
+  }
+
   void onEpisodeStart(const cv::Point2f & /*start_pose*/) override
   {
     live_.clear();
     visited_.clear();
     dead_.clear();
     poses_.clear();
+    blacklist_.clear();
+    blacklist_events_.clear();
+    episode_step_ = 0;
   }
 
   std::vector<uint32_t> onFrontiersDetected(
@@ -593,12 +636,23 @@ public:
   {
     live_.clear();
     std::vector<uint32_t> accepted;
+    const bool timed = config_.blacklist_readmit_steps > 0;
+    const BlacklistConfig bcfg = blacklistConfig();
     for (const auto & f : frontiers) {
-      if (visited_.count(f.id) || dead_.count(f.id)) {
+      if (visited_.count(f.id)) {
         continue;
       }
-      // Id churn each detect: also reject poses near previously dead goals.
-      if (nearDeadPose(f.position)) {
+      if (timed) {
+        if (TimedBlacklistEntry * entry = matchBlacklist(f.position)) {
+          if (auto ev = maybeReadmit(*entry, episode_step_, f.local_map_hash, bcfg)) {
+            blacklist_events_.push_back(*ev);
+          }
+          if (entry->permanent || entry->active) {
+            continue;
+          }
+        }
+      }
+      if (dead_.count(f.id) || nearDeadPose(f.position)) {
         continue;
       }
       live_.push_back(f);
@@ -621,12 +675,34 @@ public:
   void onNavFailed(uint32_t goal_id, bool mark_dead) override
   {
     if (mark_dead) {
-      dead_.insert(goal_id);
+      cv::Point2f pose = poseOf(goal_id);
+      uint64_t hash = 0;
       for (const auto & f : live_) {
         if (f.id == goal_id) {
-          poses_[goal_id] = f.position;
+          pose = f.position;
+          hash = f.local_map_hash;
           break;
         }
+      }
+      poses_[goal_id] = pose;
+      if (config_.blacklist_readmit_steps > 0) {
+        TimedBlacklistEntry * entry = matchBlacklist(pose);
+        if (entry == nullptr) {
+          blacklist_.push_back(TimedBlacklistEntry{});
+          entry = &blacklist_.back();
+          entry->retries = 0;
+        }
+        entry->id = goal_id;
+        entry->x = pose.x;
+        entry->y = pose.y;
+        if (auto ev = admitBlacklist(*entry, episode_step_, hash, blacklistConfig())) {
+          blacklist_events_.push_back(*ev);
+        }
+        if (entry->permanent) {
+          dead_.insert(goal_id);
+        }
+      } else {
+        dead_.insert(goal_id);
       }
     }
     // Soft-skip (mark_dead=false) still drops from live so greedy can try
@@ -642,26 +718,36 @@ public:
       d.detail = "no live frontiers";
       return d;
     }
-    float best_dist2 = std::numeric_limits<float>::infinity();
+    float best_score = std::numeric_limits<float>::infinity();
     const FrontierCandidate * best = nullptr;
     for (const auto & f : live_) {
       const float dx = f.position.x - ctx.robot_pose.x;
       const float dy = f.position.y - ctx.robot_pose.y;
-      const float dist2 = dx * dx + dy * dy;
-      if (dist2 < best_dist2) {
-        best_dist2 = dist2;
-        best = &f;
+      GreedyScoreInput in;
+      in.euclidean_m = std::sqrt(dx * dx + dy * dy);
+      in.path_distance_m = f.path_distance_m;
+      in.clearance_m = f.clearance_m;
+      const std::optional<float> score = scoreGreedyFrontier(
+        in, config_.greedy_clearance_weight, config_.greedy_min_clearance_m);
+      if (!score.has_value() || *score >= best_score) {
+        continue;
       }
+      best_score = *score;
+      best = &f;
     }
     if (!best) {
       d.action = BrainAction::kComplete;
-      d.detail = "no live frontiers";
+      d.detail = live_.empty() ? "no live frontiers" : "no frontier above min clearance";
       return d;
     }
     d.action = BrainAction::kNavigateTo;
     d.goal_id = best->id;
     d.goal = best->position;
-    d.detail = "greedy nearest euclidean";
+    if (config_.greedy_clearance_weight > 0.f) {
+      d.detail = "greedy clearance-aware";
+    } else {
+      d.detail = "greedy nearest euclidean";
+    }
     return d;
   }
 
@@ -688,11 +774,44 @@ private:
     return poseNearAny(pose, dead_poses, config_.dead_pose_radius_m);
   }
 
+  BlacklistConfig blacklistConfig() const
+  {
+    BlacklistConfig cfg;
+    cfg.readmit_steps = config_.blacklist_readmit_steps;
+    cfg.max_retries = config_.blacklist_max_retries;
+    return cfg;
+  }
+
+  cv::Point2f poseOf(uint32_t id) const
+  {
+    const auto it = poses_.find(id);
+    if (it != poses_.end()) {
+      return it->second;
+    }
+    return cv::Point2f(0.f, 0.f);
+  }
+
+  TimedBlacklistEntry * matchBlacklist(const cv::Point2f & pose)
+  {
+    const float radius = config_.dead_pose_radius_m;
+    for (auto & entry : blacklist_) {
+      const float dx = entry.x - pose.x;
+      const float dy = entry.y - pose.y;
+      if (std::sqrt(dx * dx + dy * dy) <= radius) {
+        return &entry;
+      }
+    }
+    return nullptr;
+  }
+
   ExplorationBrainConfig config_;
   std::vector<FrontierCandidate> live_;
   std::unordered_set<uint32_t> visited_;
   std::unordered_set<uint32_t> dead_;
   std::unordered_map<uint32_t, cv::Point2f> poses_;
+  std::vector<TimedBlacklistEntry> blacklist_;
+  std::vector<BlacklistEvent> blacklist_events_;
+  int episode_step_{0};
 };
 
 class VlmFrontierGraphBrain final : public ExplorationBrain

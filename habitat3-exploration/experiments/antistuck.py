@@ -1,0 +1,94 @@
+"""Pure helpers for the anti-stuck ablation: ROS params and the per-run CSV."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+from typing import Any, Mapping
+
+
+ANTISTUCK_CSV_COLUMNS = (
+    "false_unreachable_count",
+    "stuck_events",
+    "recovery_success",
+    "final_coverage",
+    "termination_reason",
+)
+
+
+def _yaml_bool(value: bool) -> str:
+    return "true" if value else "false"
+
+
+def antistuck_params_yaml(profile: Any) -> str:
+    """ROS 2 parameter file for ``/explore``. Defaults reproduce current behavior."""
+    return (
+        "explore:\n"
+        "  ros__parameters:\n"
+        f"    blacklist_readmit_steps: {int(profile.blacklist_readmit_steps)}\n"
+        f"    blacklist_max_retries: {int(profile.blacklist_max_retries)}\n"
+        f"    optimistic_plan: {_yaml_bool(bool(profile.optimistic_plan))}\n"
+        f"    optimistic_inflation_m: {float(profile.optimistic_inflation_m)}\n"
+        f"    goal_relaxation: {_yaml_bool(bool(profile.goal_relaxation))}\n"
+        f"    unknown_step_cost: {float(profile.unknown_step_cost)}\n"
+        f"    greedy_clearance_weight: {float(profile.greedy_clearance_weight)}\n"
+        f"    greedy_min_clearance_m: {float(profile.greedy_min_clearance_m)}\n"
+        f"    stubborn_recovery: {_yaml_bool(bool(profile.stubborn_recovery))}\n"
+        f"    stubborn_max_tries: {int(profile.stubborn_max_tries)}\n"
+        f"    forward_fail_trigger: {int(profile.forward_fail_trigger)}\n"
+        f"    step_budget: {int(profile.step_budget)}\n"
+        f"    gt_navmesh_check: {_yaml_bool(bool(profile.gt_navmesh_check))}\n"
+        f"    discrete_robot_radius_m: {float(profile.discrete_robot_radius_m)}\n"
+    )
+
+
+def empty_antistuck_summary() -> dict[str, Any]:
+    return {
+        "false_unreachable_count": 0,
+        "stuck_events": 0,
+        "recovery_success": 0,
+        "termination_reason": "",
+    }
+
+
+def load_antistuck_summary(text: str | None) -> dict[str, Any]:
+    """Parse the JSON file explore_node writes. Missing or bad text yields zeros."""
+    base = empty_antistuck_summary()
+    if not text or not str(text).strip():
+        return base
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return base
+    if not isinstance(data, dict):
+        return base
+    base["false_unreachable_count"] = int(data.get("false_unreachable_count") or 0)
+    base["stuck_events"] = int(data.get("stuck_events") or 0)
+    base["recovery_success"] = int(data.get("recovery_success") or 0)
+    base["termination_reason"] = str(data.get("termination_reason") or "")
+    return base
+
+
+def antistuck_csv_row(
+    summary: Mapping[str, Any],
+    *,
+    final_coverage: float,
+    termination_reason: str,
+) -> dict[str, Any]:
+    reason = str(termination_reason or summary.get("termination_reason") or "")
+    return {
+        "false_unreachable_count": int(summary.get("false_unreachable_count") or 0),
+        "stuck_events": int(summary.get("stuck_events") or 0),
+        "recovery_success": int(summary.get("recovery_success") or 0),
+        "final_coverage": float(final_coverage),
+        "termination_reason": reason,
+    }
+
+
+def render_antistuck_csv(row: Mapping[str, Any]) -> str:
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=list(ANTISTUCK_CSV_COLUMNS), lineterminator="\n")
+    writer.writeheader()
+    writer.writerow({key: row.get(key, "") for key in ANTISTUCK_CSV_COLUMNS})
+    return buf.getvalue()

@@ -50,6 +50,22 @@ def test_tmux_start_fails_when_server_exited_negative():
     assert tmux_start_looks_ok(new_session_rc=1, has_session_rc=1) is False
 
 
+def test_start_sim_reads_spawn_seed_file_positive():
+    """Episode seed must reach the engine even if the conda subshell drops env."""
+    text = START_SIM.read_text(encoding="utf-8")
+    assert "/data/spawn_seed.txt" in text
+    assert "HABITAT_SPAWN_SEED" in text
+    assert text.index("/data/spawn_seed.txt") < text.index("habitat_engine.py")
+
+
+def test_start_sim_reads_paper_eval_files_positive():
+    text = START_SIM.read_text(encoding="utf-8")
+    assert "/data/eval_fov_deg" in text
+    assert "/data/eval_radius_m" in text
+    assert "HABITAT_EVAL_FOV_DEG" in text
+    assert "HABITAT_EVAL_RADIUS_M" in text
+
+
 def test_start_sim_script_is_unix_newlines_positive():
     data = START_SIM.read_bytes()
     assert shell_script_has_unix_newlines(data)

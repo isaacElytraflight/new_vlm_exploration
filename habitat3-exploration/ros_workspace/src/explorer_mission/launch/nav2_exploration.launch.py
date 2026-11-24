@@ -27,6 +27,7 @@ def generate_launch_description() -> LaunchDescription:
     navigation_mode = LaunchConfiguration("navigation_mode")
     frontiers_grid_topic = LaunchConfiguration("frontiers_grid_topic")
     brain_id = LaunchConfiguration("brain_id")
+    antistuck_params_file = LaunchConfiguration("antistuck_params_file")
     use_nav2 = PythonExpression(["'", navigation_mode, "' == 'nav2'"])
 
     exploration_launch = IncludeLaunchDescription(
@@ -42,6 +43,7 @@ def generate_launch_description() -> LaunchDescription:
             "grid_topic": frontiers_grid_topic,
             "navigation_mode": navigation_mode,
             "brain_id": brain_id,
+            "antistuck_params_file": antistuck_params_file,
         }.items(),
     )
 
@@ -70,6 +72,7 @@ def generate_launch_description() -> LaunchDescription:
             default_value="/grid_map",
         ),
         DeclareLaunchArgument("brain_id", default_value="vlm_tree_dfs"),
+        DeclareLaunchArgument("antistuck_params_file", default_value=""),
 
         exploration_launch,
 

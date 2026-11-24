@@ -94,7 +94,7 @@ add_executable(frontier_vlm_client_node src/frontier_vlm_client_node.cpp)
 ament_target_dependencies(frontier_vlm_client_node
   rclcpp rclcpp_action sensor_msgs std_msgs explorer_msgs)
 
-add_executable(explore_node src/explore_node.cpp)
+add_executable(explore_node src/explore_node.cpp src/gt_navmesh_client.cpp)
 target_link_libraries(explore_node frontier_detection frontier_tree exploration_brain discrete_navigator nav2_navigator wall_unstick nav_fail_policy)
 ament_target_dependencies(explore_node
   rclcpp rclcpp_action tf2_ros nav_msgs sensor_msgs std_msgs geometry_msgs
@@ -185,6 +185,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_nav_fail_policy test/test_nav_fail_policy.cpp)
   target_link_libraries(test_nav_fail_policy nav_fail_policy)
   target_include_directories(test_nav_fail_policy PUBLIC include)
+
+  ament_add_gtest(test_antistuck test/test_antistuck.cpp)
+  target_include_directories(test_antistuck PUBLIC include)
 endif()
 
 ament_package()

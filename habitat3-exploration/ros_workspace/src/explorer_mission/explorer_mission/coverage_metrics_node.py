@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Publish coverage-vs-distance JPEG chart from /odom + Habitat reveal/GT.
 
-Coverage uses Habitat privileged explored area vs navmesh GT (same top-down
-slice). Laser /grid_map free+occupied routinely exceeds that GT (inflation,
-non-navmesh free, multi-floor bleed through stair voids) and clamped the chart
-at 1.0 while exploration continued.
+Coverage is the thesis fraction: navigable cells inside the privileged reveal
+(default 5 m, 90°) divided by all navigable cells. Untraversable cells are
+excluded. Laser /grid_map is the perception map and is not this number.
 """
 
 from __future__ import annotations

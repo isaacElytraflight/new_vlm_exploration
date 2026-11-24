@@ -13,8 +13,15 @@ Pure NumPy; runs under pytest or standalone (`python test_explored_map.py`).
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
-from explored_map import FREE, OCCUPIED, UNKNOWN, compute_revealed_grid
+from explored_map import (
+    FREE,
+    OCCUPIED,
+    UNKNOWN,
+    compute_revealed_grid,
+    exploration_percentage,
+)
 
 
 def _count_frontier_cells(grid: np.ndarray) -> int:
@@ -120,6 +127,51 @@ def test_agent_off_navmesh_seeds_from_nearest_navigable():
         navigable, None, agent_col=60, agent_row=60, radius_px=20.0
     )
     assert np.count_nonzero(grid == FREE) > 0, "should still reveal via nearby seed"
+
+
+def test_paper_percentage_is_traversable_only_positive():
+    """Thesis figures treat white untraversable cells as outside the percentage."""
+    assert exploration_percentage(2, 4) == pytest.approx(0.5)
+
+
+def test_paper_percentage_empty_map_negative():
+    assert exploration_percentage(0, 0) == 0.0
+    assert exploration_percentage(3, 0) == 0.0
+
+
+def test_fov_90_hides_cells_behind_agent_positive():
+    """90° privileged sight reveals the forward sector, not the cell behind."""
+    navigable = _open_room(h=80, w=80)
+    common = dict(
+        navigable=navigable,
+        explored=None,
+        agent_col=40,
+        agent_row=40,
+        radius_px=15.0,
+        fov_deg=90.0,
+        heading_col=1.0,
+        heading_row=0.0,
+    )
+    grid, _ = compute_revealed_grid(**common)
+    assert grid[40, 50] == FREE, "cell in front of a +col heading should be revealed"
+    assert grid[40, 30] == UNKNOWN, "cell behind the agent must stay unexplored at 90°"
+
+
+def test_fov_360_reveals_behind_agent_negative():
+    """360° eval (thesis Table 4.4) does reveal the cell behind the agent."""
+    navigable = _open_room(h=80, w=80)
+    grid, _ = compute_revealed_grid(
+        navigable,
+        None,
+        agent_col=40,
+        agent_row=40,
+        radius_px=15.0,
+        fov_deg=360.0,
+        heading_col=1.0,
+        heading_row=0.0,
+    )
+    assert grid[40, 50] == FREE
+    assert grid[40, 30] == FREE
 
 
 def test_occupied_cells_are_revealed_walls():

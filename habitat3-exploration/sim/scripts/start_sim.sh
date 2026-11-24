@@ -14,6 +14,18 @@ if [ -f /data/selected_scene.path ]; then
   export HABITAT_SCENE="$(tr -d '\r\n' < /data/selected_scene.path)"
 fi
 
+# Ablation writes these files before start. Export them here so the engine
+# subshell still sees the seed and the paper eval settings after conda activate.
+if [ -f /data/spawn_seed.txt ]; then
+  export HABITAT_SPAWN_SEED="$(tr -d '\r\n' < /data/spawn_seed.txt)"
+fi
+if [ -f /data/eval_fov_deg ]; then
+  export HABITAT_EVAL_FOV_DEG="$(tr -d '\r\n' < /data/eval_fov_deg)"
+fi
+if [ -f /data/eval_radius_m ]; then
+  export HABITAT_EVAL_RADIUS_M="$(tr -d '\r\n' < /data/eval_radius_m)"
+fi
+
 LIVE_DIR=/tmp/habitat_live
 FRAME="$LIVE_DIR/frame.jpg"
 mkdir -p "$LIVE_DIR"
@@ -102,8 +114,14 @@ if [ -f /data/selected_brain.id ]; then
   BRAIN_ID="$(tr -d '\r\n' < /data/selected_brain.id)"
 fi
 
+ANTISTUCK_ARG=""
+if [ -f /data/antistuck_params.yaml ]; then
+  ANTISTUCK_ARG="antistuck_params_file:=/data/antistuck_params.yaml"
+fi
+
 exec ros2 launch explorer_mission nav2_exploration.launch.py \
   driver_backend:=habitat \
   brain_id:="$BRAIN_ID" \
   navigation_mode:=discrete \
-  frontiers_grid_topic:=/grid_map
+  frontiers_grid_topic:=/grid_map \
+  $ANTISTUCK_ARG

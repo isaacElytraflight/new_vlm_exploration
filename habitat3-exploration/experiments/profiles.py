@@ -35,6 +35,21 @@ class ExplorationProfile:
     dfs_prefer_highest_openness: bool = True
     parent_to_nearest_node: bool = True
     description: str = ""
+    # Anti-stuck. Defaults reproduce the pre-replacement greedy behavior.
+    blacklist_readmit_steps: int = 0
+    blacklist_max_retries: int = 3
+    optimistic_plan: bool = False
+    optimistic_inflation_m: float = 0.10
+    goal_relaxation: bool = False
+    unknown_step_cost: float = 1.0
+    greedy_clearance_weight: float = 0.0
+    greedy_min_clearance_m: float = 0.0
+    stubborn_recovery: bool = False
+    stubborn_max_tries: int = 10
+    forward_fail_trigger: int = 10
+    step_budget: int = 0
+    gt_navmesh_check: bool = False
+    discrete_robot_radius_m: float = 0.20
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -108,4 +123,52 @@ def resolve_algorithm_profile(algo: Mapping[str, Any]) -> ExplorationProfile:
 
     if brain_raw:
         base = replace(base, brain_id=normalize_brain_id(str(brain_raw)))
-    return base
+    return _overlay_antistuck(base, algo)
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"expected a boolean, got {value!r}")
+
+
+def _overlay_antistuck(base: ExplorationProfile, algo: Mapping[str, Any]) -> ExplorationProfile:
+    """Copy anti-stuck keys present on an algorithms[] cell. Absent keys stay default."""
+    updates: Dict[str, Any] = {}
+    ints = (
+        "blacklist_readmit_steps",
+        "blacklist_max_retries",
+        "stubborn_max_tries",
+        "forward_fail_trigger",
+        "step_budget",
+    )
+    floats = (
+        "optimistic_inflation_m",
+        "unknown_step_cost",
+        "greedy_clearance_weight",
+        "greedy_min_clearance_m",
+        "discrete_robot_radius_m",
+    )
+    bools = (
+        "optimistic_plan",
+        "goal_relaxation",
+        "stubborn_recovery",
+        "gt_navmesh_check",
+    )
+    for key in ints:
+        if key in algo and algo[key] is not None:
+            updates[key] = int(algo[key])
+    for key in floats:
+        if key in algo and algo[key] is not None:
+            updates[key] = float(algo[key])
+    for key in bools:
+        if key in algo and algo[key] is not None:
+            updates[key] = _as_bool(algo[key])
+    if not updates:
+        return base
+    return replace(base, **updates)

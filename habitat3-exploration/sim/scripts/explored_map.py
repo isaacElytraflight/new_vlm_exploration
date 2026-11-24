@@ -18,6 +18,7 @@ Pure NumPy — no habitat / ROS dependencies, so it is unit-testable in isolatio
 
 from __future__ import annotations
 
+import math
 from collections import deque
 from typing import Optional, Tuple
 
@@ -65,12 +66,45 @@ def _find_navigable_seed(
     return best
 
 
+def exploration_percentage(revealed_navigable: float, total_navigable: float) -> float:
+    """Traversable cells seen / traversable cells in the map.
+
+    Untraversable (white in the thesis figures) is in neither count.
+    """
+    total = float(total_navigable)
+    if total <= 0.0:
+        return 0.0
+    return max(0.0, min(1.0, float(revealed_navigable) / total))
+
+
+def _in_fov(
+    dc: float,
+    dr: float,
+    heading_col: float,
+    heading_row: float,
+    cos_half: float,
+) -> bool:
+    """True when offset (dc, dr) lies inside a sector around the heading."""
+    dist = math.hypot(dc, dr)
+    if dist < 1e-6:
+        return True
+    h = math.hypot(heading_col, heading_row)
+    if h < 1e-9:
+        return True
+    dot = (dc * heading_col + dr * heading_row) / (dist * h)
+    return dot >= cos_half - 1e-6
+
+
 def compute_revealed_grid(
     navigable: np.ndarray,
     explored: Optional[np.ndarray],
     agent_col: float,
     agent_row: float,
     radius_px: float,
+    *,
+    fov_deg: float = 360.0,
+    heading_col: float = 1.0,
+    heading_row: float = 0.0,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Reveal navmesh cells within ``radius_px`` of the agent and return an
     occupancy grid plus the accumulated ``explored`` mask.
@@ -80,6 +114,10 @@ def compute_revealed_grid(
         explored:  bool HxW accumulator of previously observed cells, or None.
         agent_col / agent_row: agent cell (column = world x, row = world y/z).
         radius_px: sensor range in pixels.
+        fov_deg: privileged sight angle. 360 reveals a disc; smaller values
+            keep a sector around ``(heading_col, heading_row)``.
+        heading_col / heading_row: agent forward in grid axes
+            (column = world x, row = world z).
 
     Returns:
         (grid, explored_out):
@@ -96,7 +134,12 @@ def compute_revealed_grid(
 
     seen_free = np.zeros((h, w), dtype=bool)
 
-    seed = _find_navigable_seed(navigable, int(round(agent_row)), int(round(agent_col)))
+    use_fov = float(fov_deg) < 359.9
+    cos_half = math.cos(math.radians(float(fov_deg)) * 0.5) if use_fov else -1.0
+    origin_c = int(round(agent_col))
+    origin_r = int(round(agent_row))
+
+    seed = _find_navigable_seed(navigable, origin_r, origin_c)
     if seed is not None:
         seed_r, seed_c = seed
         r2 = float(radius_px) * float(radius_px)
@@ -109,15 +152,24 @@ def compute_revealed_grid(
             seen_free[r, c] = True
             for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 nr, nc = r + dr, c + dc
-                if (
+                if not (
                     0 <= nr < h
                     and 0 <= nc < w
                     and not visited[nr, nc]
                     and navigable[nr, nc]
                     and (nr - seed_r) ** 2 + (nc - seed_c) ** 2 <= r2
                 ):
-                    visited[nr, nc] = True
-                    queue.append((nr, nc))
+                    continue
+                if use_fov and not _in_fov(
+                    float(nc - origin_c),
+                    float(nr - origin_r),
+                    float(heading_col),
+                    float(heading_row),
+                    cos_half,
+                ):
+                    continue
+                visited[nr, nc] = True
+                queue.append((nr, nc))
 
     walls = _reveal_adjacent_walls(seen_free, navigable)
     explored |= seen_free

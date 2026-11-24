@@ -1,45 +1,82 @@
-# Greedy brain stress test: repeated runs on the Matterport JmbYfDe2QKZ scene.
-# Purpose: Reproduce "robot gets stuck in corners" with greedy_nearest brain.
+# Greedy anti-stuck ablation.
 #
-# Target scene: Matterport3D JmbYfDe2QKZ
-#   - Container path: /data/scene_datasets/mp3d/JmbYfDe2QKZ/JmbYfDe2QKZ.glb
-#   - Must be downloaded separately (Matterport ToS): see README "Matterport3D default scene"
-#   - This is the default research scene with corridors and corners
+# Baseline reproduces today's behavior (every new flag off). The next four cells
+# turn on one replacement at a time. greedy_antistuck_all is the full replacement.
+# gt_navmesh_check is diagnostic only: it does not change navigation.
 #
-# Usage:
-#   python -m experiments.orchestrator --config experiments/configs/greedy_stress.yaml --fresh
+# Completion metric: privileged traversable fraction, 5 m, 90° FOV (thesis Table 4.3).
 #
-# Or via Elytra UI:
-#   1. Scene dropdown → "Matterport JmbYfDe2QKZ" (default)
-#   2. Load config: experiments/configs/greedy_stress.yaml
-#   3. Run Ablation
+# Scenes:
+#   JmbYfDe2QKZ is already under sim/data/scene_datasets/mp3d/.
+#   17DRP5sb8fy and 1LXtFkjw3qL are the other two MP3D houses for this matrix.
+#   Download them before launching those cells.
 #
-# Success criteria:
-#   - final_coverage >= 0.89 AND termination_reason=success
+# Matrix size: 6 cells x 3 scenes x 20 seeds = 360 episodes.
+#   python -m experiments.run_experiment --config experiments/configs/greedy_stress.yaml --fresh
 #
-# Failure signals:
-#   - termination_reason=stuck (early termination)
-#   - termination_reason=success but final_coverage < 0.80 (false completion)
-#   - All frontiers marked dead before 89% coverage
+# To run one cell:
+#   python -m experiments.run_experiment --config experiments/configs/greedy_stress.yaml --algorithms greedy_blacklist
 
-experiment_id: greedy_stress_test
-n_runs_per_cell: 5
-timeout_s: 1200  # 20 min — enough to succeed or get definitively stuck
+experiment_id: greedy_antistuck
+n_runs_per_cell: 20
+timeout_s: 1200
 artifact_root: sim/data/experiments
 
 eval:
-  fov_deg: 360
+  fov_deg: 90
   reveal_radius_m: 5.0
 
 algorithms:
-  - id: greedy_nearest
+  - id: greedy_baseline
     brain: greedy_nearest
+    gt_navmesh_check: true
 
-# Matterport3D scene: JmbYfDe2QKZ (the "long alphanumeric" Matterport house)
-# This is the primary research scene with corridors and corners for stuck testing.
-# Scene resolves to: /data/scene_datasets/mp3d/JmbYfDe2QKZ/JmbYfDe2QKZ.glb
+  - id: greedy_blacklist
+    brain: greedy_nearest
+    blacklist_readmit_steps: 150
+    blacklist_max_retries: 3
+    gt_navmesh_check: true
+
+  - id: greedy_optimistic
+    brain: greedy_nearest
+    optimistic_plan: true
+    optimistic_inflation_m: 0.10
+    discrete_robot_radius_m: 0.22
+    gt_navmesh_check: true
+
+  - id: greedy_goal_relax
+    brain: greedy_nearest
+    goal_relaxation: true
+    unknown_step_cost: 4.0
+    gt_navmesh_check: true
+
+  - id: greedy_clearance
+    brain: greedy_nearest
+    greedy_clearance_weight: 1.0
+    greedy_min_clearance_m: 0.20
+    gt_navmesh_check: true
+
+  - id: greedy_antistuck_all
+    brain: greedy_nearest
+    blacklist_readmit_steps: 150
+    blacklist_max_retries: 3
+    optimistic_plan: true
+    optimistic_inflation_m: 0.10
+    discrete_robot_radius_m: 0.22
+    goal_relaxation: true
+    unknown_step_cost: 4.0
+    greedy_clearance_weight: 1.0
+    greedy_min_clearance_m: 0.20
+    stubborn_recovery: true
+    stubborn_max_tries: 10
+    forward_fail_trigger: 10
+    step_budget: 1000
+    gt_navmesh_check: true
+
 scenes:
   - JmbYfDe2QKZ
+  - 17DRP5sb8fy
+  - 1LXtFkjw3qL
 
 seeds:
   mode: sequential

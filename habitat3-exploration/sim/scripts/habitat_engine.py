@@ -7,6 +7,7 @@ Commands (one JSON object per line):
   {"cmd": "get_map"}
   {"cmd": "get_floor_area"}
   {"cmd": "get_coverage_stats"}
+  {"cmd": "find_path_odom", "robot_x": 0.0, "robot_y": 0.0, "goal_x": 1.0, "goal_y": 0.0}
   {"cmd": "step", "action": "move_forward", "count": 1}
   {"cmd": "reset"}
   {"cmd": "shutdown"}
@@ -30,6 +31,7 @@ import magnum as mn
 import numpy as np
 
 from explored_map import compute_revealed_grid
+from navmesh_frames import odom_delta_to_habitat_dxz
 from floor_constraint import (
     DEFAULT_AGENT_MAX_CLIMB,
     DEFAULT_MIN_ISLAND_AREA_M2,
@@ -37,8 +39,10 @@ from floor_constraint import (
     IslandInfo,
     SpawnSample,
     select_ground_floor_island,
+    select_spawn_for_seed,
     select_spawn_with_clearance,
     summarize_islands,
+    yaw_to_habitat_quat_coeffs,
 )
 
 MAP_METERS_PER_PIXEL = float(os.environ.get("HABITAT_MAP_RESOLUTION", "0.05"))
@@ -70,15 +74,38 @@ SOCKET_PATH = os.environ.get("HABITAT_ENGINE_SOCKET", "/tmp/habitat_engine.sock"
 _running = True
 
 
+def _read_text_setting(path: str, env_key: str) -> str:
+    """Prefer the bind-mounted file the orchestrator writes, then the env."""
+    if os.path.isfile(path):
+        try:
+            text = open(path, encoding="utf-8").read().strip()
+        except OSError:
+            text = ""
+        if text:
+            return text
+    return os.environ.get(env_key, "").strip()
+
+
 def _read_spawn_seed() -> Optional[int]:
-    raw = os.environ.get("HABITAT_SPAWN_SEED", "").strip()
+    raw = _read_text_setting("/data/spawn_seed.txt", "HABITAT_SPAWN_SEED")
     if not raw:
         return None
     try:
         return int(raw)
     except ValueError:
-        print(f"Warning: invalid HABITAT_SPAWN_SEED={raw!r}; ignoring", file=sys.stderr)
+        print(f"Warning: invalid spawn seed {raw!r}; ignoring", file=sys.stderr)
         return None
+
+
+def _read_float_setting(path: str, env_key: str, default: float) -> float:
+    raw = _read_text_setting(path, env_key)
+    if not raw:
+        return float(default)
+    try:
+        return float(raw)
+    except ValueError:
+        print(f"Warning: invalid {env_key}={raw!r}; using {default}", file=sys.stderr)
+        return float(default)
 
 
 def _handle_stop(signum, frame) -> None:
@@ -163,8 +190,9 @@ def _sample_island_infos(pathfinder, *, samples: int = 4000) -> list[IslandInfo]
 def apply_ground_floor_constraints(sim: habitat_sim.Simulator, *, spawn_seed: Optional[int] = None) -> int:
     """Rebake navmesh to disconnect stairs and spawn on the ground-floor island.
 
-    Uses pathfinder.seed (not numpy) so HABITAT_SPAWN_SEED diversifies starts.
-    Resamples until obstacle clearance >= HABITAT_SPAWN_CLEARANCE_M (fallback: best).
+    ``pathfinder.seed`` reshuffles the candidate cloud. The pose itself is then
+    chosen from that cloud by ``select_spawn_for_seed``, so two seeds do not
+    both keep the first point that clears HABITAT_SPAWN_CLEARANCE_M.
 
     Returns the selected island index.
     """
@@ -180,11 +208,13 @@ def apply_ground_floor_constraints(sim: habitat_sim.Simulator, *, spawn_seed: Op
             f"recompute_navmesh failed (agent_max_climb={AGENT_MAX_CLIMB})"
         )
 
-    if spawn_seed is not None:
-        pathfinder.seed(int(spawn_seed))
-
+    # Island labeling burns thousands of pathfinder samples. Re-seed immediately
+    # before the spawn cloud so the cloud itself depends on HABITAT_SPAWN_SEED.
     islands = _sample_island_infos(pathfinder)
     island = select_ground_floor_island(islands, min_area=GROUND_MIN_ISLAND_AREA)
+
+    if spawn_seed is not None:
+        pathfinder.seed(int(spawn_seed))
 
     samples: list[SpawnSample] = []
     for _ in range(SPAWN_SAMPLE_TRIES):
@@ -205,18 +235,40 @@ def apply_ground_floor_constraints(sim: habitat_sim.Simulator, *, spawn_seed: Op
     if not samples:
         raise RuntimeError(f"failed to sample spawn on ground island {island}")
 
-    picked = select_spawn_with_clearance(samples, min_clearance_m=SPAWN_CLEARANCE_M)
+    if spawn_seed is None:
+        picked = select_spawn_with_clearance(samples, min_clearance_m=SPAWN_CLEARANCE_M)
+        yaw = 0.0
+    else:
+        picked, yaw = select_spawn_for_seed(
+            samples, int(spawn_seed), min_clearance_m=SPAWN_CLEARANCE_M
+        )
     spawn = np.array([picked.x, picked.y, picked.z], dtype=np.float32)
 
     agent = sim.get_agent(0)
     state = agent.get_state()
     state.position = spawn
+    # set_state expects (x, y, z, w). A Magnum quaternion is not subscriptable.
+    state.rotation = np.array(yaw_to_habitat_quat_coeffs(yaw), dtype=np.float32)
     agent.set_state(state)
+    spawn_record = {
+        "seed": None if spawn_seed is None else int(spawn_seed),
+        "x": float(picked.x),
+        "y": float(picked.y),
+        "z": float(picked.z),
+        "yaw_rad": float(yaw),
+        "clearance_m": float(picked.clearance_m),
+    }
+    try:
+        with open("/tmp/habitat_spawn.json", "w", encoding="utf-8") as fh:
+            json.dump(spawn_record, fh)
+    except OSError as exc:
+        print(f"Warning: could not write spawn record: {exc}", file=sys.stderr)
     print(
         f"Ground-floor lock: island={island} climb={AGENT_MAX_CLIMB} "
         f"seed={spawn_seed} clearance={picked.clearance_m:.2f}m "
         f"(min={SPAWN_CLEARANCE_M}) "
-        f"spawn=({picked.x:.2f}, {picked.y:.2f}, {picked.z:.2f})"
+        f"spawn=({picked.x:.2f}, {picked.y:.2f}, {picked.z:.2f}) "
+        f"yaw={yaw:.2f}rad"
     )
     return island
 
@@ -226,6 +278,13 @@ class HabitatEngine:
         if not os.path.exists(SCENE):
             raise SystemExit(f"Scene not found: {SCENE} — run download_data.sh first.")
         self._spawn_seed = _read_spawn_seed()
+        # Thesis Ch. 4: privileged 5 m, 90° reveal. Decoupled from /grid_map.
+        self._eval_radius_m = _read_float_setting(
+            "/data/eval_radius_m", "HABITAT_EVAL_RADIUS_M", 5.0
+        )
+        self._eval_fov_deg = _read_float_setting(
+            "/data/eval_fov_deg", "HABITAT_EVAL_FOV_DEG", 90.0
+        )
         self._sim = make_sim()
         if LOCK_GROUND_FLOOR:
             apply_ground_floor_constraints(self._sim, spawn_seed=self._spawn_seed)
@@ -235,9 +294,13 @@ class HabitatEngine:
             self._collided = False
         # Accumulated mask of navmesh cells the agent has observed so far.
         self._explored: Optional[np.ndarray] = None
+        # Paper-eval mask only (navigable cells inside the privileged FOV).
+        self._eval_explored: Optional[np.ndarray] = None
 
         # Habitat-sim is not thread-safe: all sim/pathfinder access uses this lock.
         self._sim_lock = threading.RLock()
+        self._odom_origin: Optional[Tuple[float, float, float]] = None
+        self.capture_odom_origin()
         # Cached navmesh top-down (expensive); reused until agent floor height changes.
         self._nav_cache: Optional[np.ndarray] = None
         self._nav_height: Optional[float] = None
@@ -269,10 +332,12 @@ class HabitatEngine:
             self._last_obs = self._sim.get_sensor_observations()
             self._collided = False
             self._explored = None
+            self._eval_explored = None
             self._nav_cache = None
             self._nav_height = None
             self._gt_m2_cache = None
             self._coverage_cache = None
+            self._odom_origin = self._pose_ros_locked()
 
     def get_obs(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray, bool]:
         with self._sim_lock:
@@ -308,21 +373,63 @@ class HabitatEngine:
     def get_pose(self) -> Tuple[float, float, float]:
         """Return (x, y, yaw_rad) in ROS plan frame (X forward at spawn, Y left)."""
         with self._sim_lock:
-            state = self._sim.get_agent(0).get_state()
-            pos = state.position
-            rot = state.rotation
-            if not isinstance(rot, mn.Quaternion):
-                # habitat returns a numpy-quaternion (w, x, y, z); magnum's
-                # constructor needs an explicit (Vector3 xyz, scalar w).
-                rot = mn.Quaternion(
-                    mn.Vector3(float(rot.x), float(rot.y), float(rot.z)), float(rot.w)
-                )
-            forward = rot.transform_vector_normalized(mn.Vector3(0.0, 0.0, -1.0))
-            # Keep conversion import-light inside the engine process (conda env).
-            ros_x = -float(pos[2])
-            ros_y = -float(pos[0])
-            yaw = float(np.arctan2(-float(forward.x), -float(forward.z)))
-            return ros_x, ros_y, yaw
+            return self._pose_ros_locked()
+
+    def capture_odom_origin(self) -> None:
+        """Remember the spawn pose the bridge uses as odom (0, 0)."""
+        with self._sim_lock:
+            x, y, yaw = self._pose_ros_locked()
+            self._odom_origin = (x, y, yaw)
+
+    def _pose_ros_locked(self) -> Tuple[float, float, float]:
+        """Privileged pose in the same axes as ``get_pose``. Caller holds the lock."""
+        state = self._sim.get_agent(0).get_state()
+        pos = state.position
+        rot = state.rotation
+        if not isinstance(rot, mn.Quaternion):
+            rot = mn.Quaternion(
+                mn.Vector3(float(rot.x), float(rot.y), float(rot.z)), float(rot.w)
+            )
+        forward = rot.transform_vector_normalized(mn.Vector3(0.0, 0.0, -1.0))
+        ros_x = -float(pos[2])
+        ros_y = -float(pos[0])
+        yaw = float(np.arctan2(-float(forward.x), -float(forward.z)))
+        return ros_x, ros_y, yaw
+
+    def find_path_odom(
+        self, robot_x: float, robot_y: float, goal_x: float, goal_y: float
+    ) -> Tuple[bool, float]:
+        """Navmesh geodesic from the live agent to an odom-frame frontier.
+
+        The start is the agent's Habitat position (not the odom estimate). The
+        goal is that position plus the odom delta, so a false "unreachable"
+        verdict can be checked against the true navmesh.
+        """
+        with self._sim_lock:
+            if self._odom_origin is None:
+                raise RuntimeError("odom origin not captured")
+            _ox, _oy, oyaw = self._odom_origin
+            dhx, dhz = odom_delta_to_habitat_dxz(
+                float(goal_x) - float(robot_x),
+                float(goal_y) - float(robot_y),
+                float(oyaw),
+            )
+            start = np.array(self._sim.get_agent(0).get_state().position, dtype=np.float32)
+            end = start.copy()
+            end[0] = float(start[0]) + float(dhx)
+            end[2] = float(start[2]) + float(dhz)
+            pf = self._sim.pathfinder
+            if not pf.is_loaded:
+                raise RuntimeError("pathfinder not loaded")
+            start_s = np.array(pf.snap_point(start), dtype=np.float32)
+            end_s = np.array(pf.snap_point(end), dtype=np.float32)
+            path = habitat_sim.ShortestPath()
+            path.requested_start = start_s
+            path.requested_end = end_s
+            found = bool(pf.find_path(path))
+            dist = float(path.geodesic_distance) if found else -1.0
+            reachable = found and math.isfinite(dist) and dist >= 0.0
+            return reachable, dist if reachable else -1.0
 
     def _ensure_nav_cache_locked(self) -> Tuple[np.ndarray, float, float]:
         """Refresh cached pathfinder top-down if floor height changed. Holds lock."""
@@ -393,12 +500,52 @@ class HabitatEngine:
                 self._gt_m2_cache = self._floor_area_from_navigable(navigable)
             return float(self._gt_m2_cache), MAP_METERS_PER_PIXEL
 
+    def _agent_heading_grid(self) -> Tuple[np.ndarray, float, float]:
+        """Agent position plus forward in grid axes (column=x, row=z). Holds no lock."""
+        state = self._sim.get_agent(0).get_state()
+        rot = state.rotation
+        if not isinstance(rot, mn.Quaternion):
+            rot = mn.Quaternion(
+                mn.Vector3(float(rot.x), float(rot.y), float(rot.z)), float(rot.w)
+            )
+        forward = rot.transform_vector_normalized(mn.Vector3(0.0, 0.0, -1.0))
+        return state.position, float(forward.x), float(forward.z)
+
     def _compute_coverage_snapshot(self) -> Tuple[float, float, float]:
-        """Heavy coverage math; may release the sim lock during flood-fill."""
-        grid, mpp, _ox, _oy = self.get_map()
-        explored = float(np.count_nonzero((grid == 0) | (grid == 100))) * (mpp * mpp)
-        gt_m2, _ = self.get_floor_area()
-        return explored, float(gt_m2), float(mpp)
+        """Privileged thesis coverage: traversable seen / traversable total.
+
+        Reveal is a  ``_eval_radius_m`` disc or ``_eval_fov_deg`` sector around
+        the ground-truth pose, wall-occluded, and is not the perception map.
+        """
+        with self._sim_lock:
+            navigable, origin_x, origin_y = self._ensure_nav_cache_locked()
+            pos, heading_col, heading_row = self._agent_heading_grid()
+            nav_copy = navigable.copy()
+            explored_in = (
+                None if self._eval_explored is None else self._eval_explored.copy()
+            )
+            agent_col = (float(pos[0]) - origin_x) / MAP_METERS_PER_PIXEL
+            agent_row = (float(pos[2]) - origin_y) / MAP_METERS_PER_PIXEL
+            radius_px = float(self._eval_radius_m) / MAP_METERS_PER_PIXEL
+            fov = float(self._eval_fov_deg)
+
+        _grid, explored_out = compute_revealed_grid(
+            nav_copy,
+            explored_in,
+            agent_col,
+            agent_row,
+            radius_px,
+            fov_deg=fov,
+            heading_col=heading_col,
+            heading_row=heading_row,
+        )
+        with self._sim_lock:
+            self._eval_explored = explored_out
+        revealed_cells = int(np.count_nonzero(explored_out & nav_copy))
+        total_cells = int(np.count_nonzero(nav_copy))
+        mpp = MAP_METERS_PER_PIXEL
+        cell_m2 = mpp * mpp
+        return float(revealed_cells * cell_m2), float(total_cells * cell_m2), float(mpp)
 
     def get_coverage_stats(self) -> Tuple[float, float, float]:
         """Return latest (explored_m2, gt_m2, mpp) without blocking on a full recalc.
@@ -485,6 +632,21 @@ def _handle_request(engine: HabitatEngine, payload: Dict[str, Any]) -> Dict[str,
             "ok": True,
             "floor_area_m2": float(area_m2),
             "meters_per_pixel": float(mpp),
+        }
+    if cmd == "find_path_odom":
+        try:
+            reachable, geodesic_m = engine.find_path_odom(
+                float(payload.get("robot_x", 0.0)),
+                float(payload.get("robot_y", 0.0)),
+                float(payload.get("goal_x", 0.0)),
+                float(payload.get("goal_y", 0.0)),
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {
+            "ok": True,
+            "reachable": bool(reachable),
+            "geodesic_m": float(geodesic_m),
         }
     if cmd == "get_coverage_stats":
         try:

@@ -6,6 +6,59 @@ Add a new dated section at the top when you work on this repo.
 
 ---
 
+## 2026-11-02 — Anti-stuck replacement behind ablation flags
+
+**Branch:** `feature/revisit-antistuck`
+
+**Why:** Greedy runs were ending early on frontiers the lattice called unreachable, and on corner traps. The nav-fail split stays: ComputePath 204/206/208 with a clear start is `kInaccessible`; everything else is `kStuck`.
+
+**What changed (all default off, so a flag-free launch matches the previous greedy run):**
+- Timed blacklist: re-admit after 150 planner steps or a 1 m map change, then permanent after 3 re-admissions. Every transition is logged with id, pose, and reason.
+- Optimistic lattice retry at 0.10 m inflation after the conservative footprint fails. Cells the robot has occupied are stamped free on that grid.
+- Goal relaxation: force-free a robot-radius patch at start and goal, then accept 0.25 / 0.50 / 0.75 m. Unknown cells stay traversable, with an optional step-cost penalty (default 1.0 does not change today's costs).
+- Greedy score `path_distance - w * clearance`. `w = 0` is still Euclidean nearest. Clearance below `greedy_min_clearance_m` is skipped.
+- After the 1 m retreat fails, Stubborn recovery alternates ±30/60/90° turns with a forward step, up to 10 tries. Ten consecutive failed forwards start that recovery.
+- An empty live set does not end the episode while a blacklist entry can still return. `step_budget` (0 = off) stops at a fixed action count and records coverage.
+- `gt_navmesh_check` asks Habitat `find_path` on each inaccessible verdict. The collector writes `antistuck_summary.csv`.
+
+**Tests:** `test_discrete_navigator` is 16/16 after the doorway fixture was narrowed to a 5-cell gap (0.22 m inflate fails, 0.10 m passes) and the stamp-free case clears a full wall the lattice actually cannot cross. `test_antistuck`, `test_exploration_brain`, and `test_nav_fail_policy` were already green.
+
+**Elytra:** Start Ablation Batch now reads `experiments/configs/greedy_antistuck_ui.yaml` (the six greedy cells, `JmbYfDe2QKZ` only). The open UI re-reads that path from `project.yaml` on each status poll. `smoke.yaml` is unchanged.
+
+**Blacklist wait loop:** re-admission ran only when a new frontier pose matched a blacklist entry. `greedy_blacklist` seed 1 detected frontiers, rejected them, and spun on 4 unmatched pending entries (planner step past 2900, 200 ms per lap). `tickBlacklist` now ages every entry from the map hash at its stored pose, so the step window still expires when that pose is absent and the episode can end.
+
+**Not done this session:** the 6×3×20 matrix was not launched. Only `JmbYfDe2QKZ` is on disk (`17DRP5sb8fy` and `1LXtFkjw3qL` are not), and the sim container was down.
+
+---
+
+## 2026-10-06 — False stuck: thrash and 1 m retreat in place
+
+**Evidence (`ablation_run_20261006_215214`, greedy, clearance 0.164–0.185 m):** Lattice retreat of 0.99 m toward the same prior succeeded, then the NEW frontier still had no path. Next cycle wall-thrash walked ~1 m back out and the retreat walked back. Phase text said short retreat. Episode ended `stuck: wedged with no reachable live frontiers`. The cell was free and the retreat plan executed.
+
+**Cause:** `unstick_min_clearance_m` default 0.25 m. Anything under that plus `NO_VALID_PATH` is stuck recovery (thrash + retreat), even when the robot can still path to the prior. Real death poses were ~0.05–0.10 m.
+
+**Fix:** Wedge cutoff `kWedgeClearanceM` = 0.12 m. At 0.16 m a definitive no-path is inaccessible (mark the frontier, no shuffle). 0.09 m stays stuck so a wedged start is not mass-blacklisted.
+
+---
+
+## 2026-10-06 — Spawn yaw crashed habitat set_state
+
+**Symptom:** `habitat_engine.py` died in `apply_ground_floor_constraints` at `agent.set_state`: `quat_from_coeffs` did `coeffs[3]` on a Magnum quaternion (`TypeError: '_magnum.Quaternion' object is not subscriptable`).
+
+**Fix:** Pass yaw as habitat's `(x, y, z, w)` float vector (`yaw_to_habitat_quat_coeffs`). Restart the episode; the script is bind-mounted.
+
+---
+
+## 2026-10-06 — Paper completion metric + seed-varying spawns
+
+**Why:** Tonight's greedy runs need to be comparable to Aarush's thesis (Ch. 4), and seed 0 / seed 1 were still starting in the same place.
+
+**Completion metric.** Thesis Table 4.3 records exploration percentage from a privileged reveal: 5 m radius, 90° FOV around the ground-truth pose, traversable cells only (white untraversable area is outside the percentage), plotted against distance. We were recording free+occupied over floor+walls, and `fov_deg` was stored but never applied (always a full disc). `get_coverage_stats` now accumulates that privileged mask separately from `/grid_map`. Configs `smoke.yaml` and `greedy_stress.yaml` set `fov_deg: 90`, `reveal_radius_m: 5.0`. The old 89.2% "full" bar was that previous ratio on `JmbYfDe2QKZ`, not the paper's success line.
+
+**Spawns.** `select_spawn_with_clearance` kept the first sample with ≥ 0.4 m clearance. If `pathfinder.seed` never reached the engine (env dropped across the conda subshell), every fresh process drew the same cloud and the same first point. Fix: orchestrator writes `/data/spawn_seed.txt` (and eval fov/radius files); `start_sim.sh` exports them before the engine starts; the pose is `random.Random(seed)` over the clearance-qualified cloud, plus a seed yaw. World pose is `/tmp/habitat_spawn.json` and `run_metrics.json` `spawn_habitat`. Odom still starts at (0, 0) — that is the episode origin, not the Habitat spawn.
+
+---
+
 ## 2026-09-30 — Milestone: discrete nav traverses the room
 
 **Evidence (`ablation_run_20260930_140918`, scene `JmbYfDe2QKZ`, `greedy_nearest`, reveal 5 m):**

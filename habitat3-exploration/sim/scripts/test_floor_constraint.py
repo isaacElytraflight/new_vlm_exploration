@@ -10,11 +10,15 @@ from __future__ import annotations
 
 import pytest
 
+import math
+
 from floor_constraint import (
     IslandInfo,
     SpawnSample,
     select_ground_floor_island,
+    select_spawn_for_seed,
     select_spawn_with_clearance,
+    yaw_to_habitat_quat_coeffs,
 )
 
 
@@ -103,3 +107,71 @@ def test_default_climb_disconnects_stairs_constant():
 
     assert DEFAULT_AGENT_MAX_CLIMB <= 0.15
     assert DEFAULT_AGENT_MAX_CLIMB > 0.0
+
+
+def _spread_spawns() -> list[SpawnSample]:
+    """Eight well-separated, high-clearance candidates on one floor."""
+    return [SpawnSample(float(i) * 3.0, 0.07, 1.0, 1.0) for i in range(8)]
+
+
+def test_spawn_seed_is_reproducible_positive():
+    samples = _spread_spawns()
+    first = select_spawn_for_seed(samples, 3, min_clearance_m=0.4)
+    second = select_spawn_for_seed(samples, 3, min_clearance_m=0.4)
+    assert first == second
+    assert first[0].clearance_m >= 0.4
+
+
+def test_different_seeds_do_not_share_one_start_positive():
+    """Same candidate cloud must not collapse every seed onto the first point."""
+    samples = _spread_spawns()
+    xs = {
+        select_spawn_for_seed(samples, seed, min_clearance_m=0.4)[0].x
+        for seed in range(12)
+    }
+    assert len(xs) >= 2
+    yaws = {
+        select_spawn_for_seed(samples, seed, min_clearance_m=0.4)[1]
+        for seed in range(12)
+    }
+    assert len(yaws) >= 2
+
+
+def test_low_clearance_pool_still_varies_by_seed_negative():
+    """When nothing is roomy enough, do not pin every seed to the max-clearance point."""
+    samples = [
+        SpawnSample(0.0, 0.0, 0.0, 0.05),
+        SpawnSample(5.0, 0.0, 0.0, 0.25),
+        SpawnSample(9.0, 0.0, 1.0, 0.15),
+    ]
+    xs = {
+        select_spawn_for_seed(samples, seed, min_clearance_m=0.4)[0].x
+        for seed in range(10)
+    }
+    assert len(xs) >= 2
+
+
+def test_spawn_for_seed_empty_raises_negative():
+    with pytest.raises(ValueError, match="no spawn samples"):
+        select_spawn_for_seed([], 1, min_clearance_m=0.4)
+
+
+def test_yaw_zero_is_identity_quat_positive():
+    """Habitat quat_from_coeffs reads (x, y, z, w); identity must be w=1."""
+    x, y, z, w = yaw_to_habitat_quat_coeffs(0.0)
+    assert (x, y, z, w) == pytest.approx((0.0, 0.0, 0.0, 1.0))
+
+
+def test_yaw_pi_rotates_about_y_positive():
+    x, y, z, w = yaw_to_habitat_quat_coeffs(math.pi)
+    assert x == pytest.approx(0.0)
+    assert y == pytest.approx(1.0)
+    assert z == pytest.approx(0.0)
+    assert w == pytest.approx(0.0, abs=1e-6)
+
+
+def test_quat_coeffs_are_a_4_vector_negative():
+    """set_state indexes coeffs[3]; a non-sequence quaternion cannot be used."""
+    coeffs = yaw_to_habitat_quat_coeffs(0.4)
+    assert len(coeffs) == 4
+    assert coeffs[3] == pytest.approx(math.cos(0.2))

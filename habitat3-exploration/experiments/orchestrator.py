@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import shlex
 import subprocess
@@ -10,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
+from experiments.antistuck import antistuck_params_yaml
 from experiments.apply_profile_policy import apply_profile_failure_is_fatal
 from experiments.config import (
     ExperimentConfig,
@@ -605,7 +607,14 @@ class ExperimentOrchestrator:
         self._docker(
             f"mkdir -p {shlex.quote(run_dir)} && "
             f"printf %s {shlex.quote(scene_path)} > /data/selected_scene.path && "
-            f"printf %s {shlex.quote(brain_id)} > /data/selected_brain.id"
+            f"printf %s {shlex.quote(brain_id)} > /data/selected_brain.id && "
+            f"printf %s {shlex.quote(str(int(spec.seed)))} > /data/spawn_seed.txt && "
+            f"printf %s {shlex.quote(f'{float(spec.eval_config.fov_deg):.6g}')} > /data/eval_fov_deg && "
+            f"printf %s {shlex.quote(f'{float(spec.eval_config.reveal_radius_m):.6g}')} > /data/eval_radius_m"
+        )
+        params_b64 = base64.b64encode(antistuck_params_yaml(spec.profile).encode("utf-8")).decode("ascii")
+        self._docker(
+            f"printf %s {shlex.quote(params_b64)} | base64 -d > /data/antistuck_params.yaml"
         )
         env_file = f"{run_dir}/.env"
         self._docker(
@@ -613,6 +622,8 @@ class ExperimentOrchestrator:
                 f"printf '%s\\n' "
                 f"{shlex.quote(f'HABITAT_SPAWN_SEED={int(spec.seed)}')} "
                 f"{shlex.quote(f'HABITAT_SENSOR_RANGE_M={float(spec.eval_config.reveal_radius_m)}')} "
+                f"{shlex.quote(f'HABITAT_EVAL_FOV_DEG={float(spec.eval_config.fov_deg)}')} "
+                f"{shlex.quote(f'HABITAT_EVAL_RADIUS_M={float(spec.eval_config.reveal_radius_m)}')} "
                 f"{shlex.quote(f'EXPLORER_BRAIN_ID={brain_id}')} "
                 f"> {shlex.quote(env_file)}"
             )

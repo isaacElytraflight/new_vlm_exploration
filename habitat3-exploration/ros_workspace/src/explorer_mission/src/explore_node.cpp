@@ -2,6 +2,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
+#include <iomanip>
 #include <limits>
 #include <map>
 #include <memory>
@@ -40,8 +42,10 @@
 #include <explorer_msgs/msg/nav_fail_event.hpp>
 #include <explorer_msgs/msg/vlm_choice_event.hpp>
 
+#include "explorer_mission/antistuck.hpp"
 #include "explorer_mission/discrete_navigator.hpp"
 #include "explorer_mission/exploration_brain.hpp"
+#include "explorer_mission/gt_navmesh_client.hpp"
 #include "explorer_mission/frontier_detection.hpp"
 #include "explorer_mission/nav_fail_policy.hpp"
 #include "explorer_mission/nav2_navigator.hpp"
@@ -80,7 +84,8 @@ public:
     parent_to_nearest_node_ = declare_parameter<bool>("parent_to_nearest_node", true);
     early_nav_min_score_ = declare_parameter<int>("early_nav_min_score", 3);
     return_home_max_attempts_ = declare_parameter<int>("return_home_max_attempts", 20);
-    unstick_min_clearance_m_ = declare_parameter<double>("unstick_min_clearance_m", 0.25);
+    unstick_min_clearance_m_ = declare_parameter<double>(
+      "unstick_min_clearance_m", explorer_mission::kWedgeClearanceM);
     unstick_max_steps_ = declare_parameter<int>("unstick_max_steps", 8);
     unstick_max_attempts_ = declare_parameter<int>(
       "unstick_max_attempts", explorer_mission::kDefaultMaxUnstickAttempts);
@@ -88,13 +93,23 @@ public:
       "stuck_retreat_m", explorer_mission::kDefaultStuckRetreatM);
     nav2_inflation_radius_m_ = declare_parameter<double>("nav2_inflation_radius_m", 0.22);
     mapper_inflation_m_ = declare_parameter<double>("mapper_inflation_m", mapper_inflation_m_);
+    blacklist_readmit_steps_ = declare_parameter<int>("blacklist_readmit_steps", 0);
+    blacklist_max_retries_ = declare_parameter<int>("blacklist_max_retries", 3);
+    optimistic_plan_ = declare_parameter<bool>("optimistic_plan", false);
+    optimistic_inflation_m_ = declare_parameter<double>("optimistic_inflation_m", 0.10);
+    goal_relaxation_ = declare_parameter<bool>("goal_relaxation", false);
+    unknown_step_cost_ = declare_parameter<double>("unknown_step_cost", 1.0);
+    greedy_clearance_weight_ = declare_parameter<double>("greedy_clearance_weight", 0.0);
+    greedy_min_clearance_m_ = declare_parameter<double>("greedy_min_clearance_m", 0.0);
+    stubborn_recovery_ = declare_parameter<bool>("stubborn_recovery", false);
+    stubborn_max_tries_ = declare_parameter<int>("stubborn_max_tries", 10);
+    forward_fail_trigger_ = declare_parameter<int>("forward_fail_trigger", 10);
+    step_budget_ = declare_parameter<int>("step_budget", 0);
+    gt_navmesh_check_ = declare_parameter<bool>("gt_navmesh_check", false);
+    gt_socket_path_ = declare_parameter<std::string>(
+      "gt_navmesh_socket", "/tmp/habitat_engine.sock");
 
-    {
-      explorer_mission::ExplorationBrainConfig cfg;
-      cfg.dfs_prefer_highest_openness = dfs_prefer_highest_openness_;
-      cfg.parent_to_nearest_node = parent_to_nearest_node_;
-      brain_ = explorer_mission::createExplorationBrain(brain_id_, cfg);
-    }
+    brain_ = explorer_mission::createExplorationBrain(brain_id_, makeBrainConfig());
 
     param_callback_handle_ = add_on_set_parameters_callback(
       [this](const std::vector<rclcpp::Parameter> & params) {
@@ -117,10 +132,7 @@ public:
           }
         }
         if (refresh_config && brain_) {
-          explorer_mission::ExplorationBrainConfig cfg;
-          cfg.dfs_prefer_highest_openness = dfs_prefer_highest_openness_;
-          cfg.parent_to_nearest_node = parent_to_nearest_node_;
-          brain_->setConfig(cfg);
+          brain_->setConfig(makeBrainConfig());
         }
         return result;
       });
@@ -259,6 +271,18 @@ public:
 
     while (rclcpp::ok()) {
       updateRobotPoseFromTf();
+      if (explorer_mission::stepBudgetReached(episode_steps_, step_budget_)) {
+        RCLCPP_WARN(
+          get_logger(),
+          "Step budget reached (%d/%d) — recording coverage and stopping",
+          episode_steps_, step_budget_);
+        publishPhase(
+          "complete", statusNodeId(), 0, true,
+          "step budget exhausted",
+          explorer_mission::terminationReasonCStr(
+            explorer_mission::TerminationReason::kStepBudget));
+        break;
+      }
 
       const uint32_t detect_key = detectKey();
       if (scanned_detect_keys_.count(detect_key) == 0) {
@@ -285,6 +309,24 @@ public:
       publishPendingBrainTelemetry();
 
       if (decision.action == explorer_mission::BrainAction::kComplete) {
+        if (blacklist_readmit_steps_ > 0 &&
+          explorer_mission::shouldDeferEmptyFrontierCompletion(brain_->pendingReadmitCount()))
+        {
+          ++blacklist_wait_steps_;
+          brain_->setEpisodeStep(episode_steps_ + blacklist_wait_steps_);
+          scanned_detect_keys_.erase(detect_key);
+          RCLCPP_INFO(
+            get_logger(),
+            "Live frontier set empty with %d blacklist entries pending re-admission "
+            "(planner step %d) — re-detecting instead of ending",
+            brain_->pendingReadmitCount(),
+            episode_steps_ + blacklist_wait_steps_);
+          publishPhase(
+            "selecting", statusNodeId(), 0, false,
+            "waiting for blacklisted frontier re-admission");
+          rclcpp::sleep_for(std::chrono::milliseconds(200));
+          continue;
+        }
         updateRobotPoseFromTf();
         const bool start_ok = explorer_mission::isStartClearanceOk(
           currentClearanceM(), unstick_min_clearance_m_);
@@ -652,6 +694,9 @@ private:
     status.detail = detail;
     status.termination_reason = termination_reason;
     status_pub_->publish(status);
+    if (complete) {
+      writeAntistuckSummary(termination_reason);
+    }
 
     if (publish_debug_topics_ && debug_events_pub_) {
       diagnostic_msgs::msg::DiagnosticArray arr;
@@ -730,7 +775,53 @@ private:
       candidates.size(), inset_moved,
       candidates.empty() ? 0.0 : inset_sum_m / static_cast<double>(candidates.size()));
 
+    brain_->setEpisodeStep(episode_steps_ + blacklist_wait_steps_);
+    if (blacklist_readmit_steps_ > 0) {
+      const int blacklist_step = episode_steps_ + blacklist_wait_steps_;
+      brain_->tickBlacklist(
+        blacklist_step,
+        [&](float x, float y) {
+          return explorer_mission::localOccupancyHash(grid, x, y, 1.0);
+        });
+    }
+    if (blacklist_readmit_steps_ > 0 || greedy_clearance_weight_ > 0.0 ||
+      greedy_min_clearance_m_ > 0.0)
+    {
+      nav_msgs::msg::OccupancyGrid grid;
+      bool have = false;
+      {
+        std::lock_guard<std::mutex> lock(grid_mutex_);
+        if (have_grid_) {
+          grid = latest_grid_;
+          have = true;
+        }
+      }
+      if (have) {
+        for (auto & c : candidates) {
+          c.local_map_hash = explorer_mission::localOccupancyHash(
+            grid, c.position.x, c.position.y, 1.0);
+          if (greedy_clearance_weight_ > 0.0 || greedy_min_clearance_m_ > 0.0) {
+            const auto clearance = explorer_mission::clearanceToOccupiedM(
+              grid, c.position.x, c.position.y);
+            c.clearance_m = static_cast<float>(
+              clearance.value_or(std::numeric_limits<double>::infinity()));
+            const auto planned = planLattice(grid, c.position.x, c.position.y);
+            if (planned.ok) {
+              c.path_distance_m = static_cast<float>(
+                explorer_mission::discretePlanLengthM(planned));
+            }
+          }
+        }
+      }
+    }
     const std::vector<uint32_t> new_ids = brain_->onFrontiersDetected(candidates);
+    for (const auto & ev : brain_->takeBlacklistEvents()) {
+      RCLCPP_INFO(
+        get_logger(),
+        "frontier blacklist id=%u pose=(%.2f, %.2f) reason=%s step=%d retries=%d",
+        ev.id, ev.x, ev.y, explorer_mission::blacklistReasonCStr(ev.reason),
+        ev.step, ev.retries);
+    }
     publishTree();
     publishPendingGraphEdges();
 
@@ -1116,9 +1207,7 @@ private:
       }
       grid = latest_grid_;
     }
-    return explorer_mission::discretePathExists(
-      grid, current_pos_.x, current_pos_.y, current_yaw_deg_,
-      pose.x, pose.y, makeDiscreteNavConfig());
+    return planLattice(grid, pose.x, pose.y).ok;
   }
 
   explorer_mission::DiscreteNavConfig makeDiscreteNavConfig() const
@@ -1127,7 +1216,41 @@ private:
     cfg.robot_radius_m = discrete_robot_radius_m_;
     cfg.goal_tol_m = discrete_goal_tol_m_;
     cfg.allow_unknown = discrete_allow_unknown_;
+    cfg.unknown_step_cost = unknown_step_cost_;
     return cfg;
+  }
+
+  explorer_mission::ExplorationBrainConfig makeBrainConfig() const
+  {
+    explorer_mission::ExplorationBrainConfig cfg;
+    cfg.dfs_prefer_highest_openness = dfs_prefer_highest_openness_;
+    cfg.parent_to_nearest_node = parent_to_nearest_node_;
+    cfg.blacklist_readmit_steps = blacklist_readmit_steps_;
+    cfg.blacklist_max_retries = blacklist_max_retries_;
+    cfg.greedy_clearance_weight = static_cast<float>(greedy_clearance_weight_);
+    cfg.greedy_min_clearance_m = static_cast<float>(greedy_min_clearance_m_);
+    return cfg;
+  }
+
+  explorer_mission::AntistuckPlanOptions planOptions() const
+  {
+    explorer_mission::AntistuckPlanOptions opt;
+    opt.use_optimistic = optimistic_plan_;
+    opt.optimistic_radius_m = optimistic_inflation_m_;
+    opt.relax_goal = goal_relaxation_;
+    opt.stamp_traversed_free = optimistic_plan_ || goal_relaxation_;
+    opt.force_free_patches = goal_relaxation_;
+    opt.free_patch_radius_m = discrete_robot_radius_m_;
+    opt.traversed_xy = traversed_xy_;
+    return opt;
+  }
+
+  explorer_mission::DiscretePlanResult planLattice(
+    const nav_msgs::msg::OccupancyGrid & grid, double goal_x, double goal_y) const
+  {
+    return explorer_mission::planWithFallbacks(
+      grid, current_pos_.x, current_pos_.y, current_yaw_deg_,
+      goal_x, goal_y, makeDiscreteNavConfig(), planOptions());
   }
 
   /// NEW-frontier nav fail policy: inaccessible vs stuck recovery.
@@ -1174,9 +1297,8 @@ private:
           grid = latest_grid_;
         }
       }
-      new_goal_plan_ok = !grid.data.empty() && explorer_mission::discretePathExists(
-        grid, current_pos_.x, current_pos_.y, current_yaw_deg_,
-        goal_pos.x, goal_pos.y, makeDiscreteNavConfig());
+      new_goal_plan_ok = !grid.data.empty() &&
+        planLattice(grid, goal_pos.x, goal_pos.y).ok;
       if (!new_goal_plan_ok) {
         new_plan_code = explorer_mission::kComputePathNoValidPath;
         new_plan_err = grid.data.empty()
@@ -1229,10 +1351,12 @@ private:
         nav_dt_s, nav_error_code, nav_error,
         prior_known, prior_plan_ok, new_goal_plan_ok, new_plan_code, new_plan_err,
         new_unreachable_definitive, start_clearance, start_ok);
+      noteInaccessibleVerdict(goal_pos);
       return NavAttemptResult{false, true, false};
     }
 
     // Stuck: wedged start, prior unreachable, NEW still plannable, or inconclusive.
+    ++stuck_events_;
     RCLCPP_WARN(
       get_logger(),
       "NEW frontier nav fail not definitive inaccessible — treating as stuck "
@@ -1294,6 +1418,15 @@ private:
     {
       back_ok = true;
     }
+    if (!back_ok && stubborn_recovery_) {
+      RCLCPP_WARN(
+        get_logger(),
+        "Short retreat failed — Stubborn recovery, up to %d turn/forward tries",
+        stubborn_max_tries_);
+      if (runStubbornSequence()) {
+        back_ok = true;
+      }
+    }
     if (!back_ok) {
       // Never terminate here. Mark NEW dead only if start is clear; otherwise
       // soft-skip (onNavFailed mark_dead=false drops from live, not geographic dead_).
@@ -1328,6 +1461,7 @@ private:
       "retrying NEW frontier with normal inflation",
       retreat_dist_m, prior_id, prior_dist_m);
     if (navigateToPosition(goal_pos, look_at)) {
+      ++recovery_success_;
       publishNavFailEvent(
         "resolved", fail_class_s, "recovered",
         goal_id, goal_pos, prior_id,
@@ -1426,7 +1560,10 @@ private:
       get_logger(),
       "Wall unstick attempt %d/%d: DiscreteMove %s x%d (thrash, no Nav2)",
       escalation_level + 1, unstick_max_attempts_, dir_name, motion.steps);
-    if (!sendOneDiscreteMove(motion.direction, motion.steps)) {
+    const bool thrash_ok = sendOneDiscreteMove(motion.direction, motion.steps);
+    noteDiscreteOutcome(
+      static_cast<uint8_t>(motion.direction), motion.steps, thrash_ok);
+    if (!thrash_ok) {
       RCLCPP_WARN(
         get_logger(), "Wall unstick: DiscreteMove %s x%d failed",
         dir_name, motion.steps);
@@ -1595,9 +1732,7 @@ private:
       }
       grid = latest_grid_;
     }
-    const auto planned = explorer_mission::planOnOccupancy(
-      grid, current_pos_.x, current_pos_.y, current_yaw_deg_,
-      goal_x, goal_y, goal_yaw_deg, makeDiscreteNavConfig());
+    const auto planned = planLattice(grid, goal_x, goal_y);
     if (!planned.ok) {
       RCLCPP_WARN(
         get_logger(),
@@ -1615,30 +1750,124 @@ private:
   bool executeDiscretePlan(const std::vector<explorer_mission::NavigationStep> & plan)
   {
     for (const auto & step : plan) {
-      DiscreteMove::Goal goal;
-      goal.direction = step.direction;
-      goal.steps = step.steps;
-
-      auto future = discrete_move_client_->async_send_goal(goal);
-      if (future.wait_for(std::chrono::seconds(120)) != std::future_status::ready) {
-        return false;
+      int attempts = 0;
+      while (true) {
+        const bool ok = sendDiscreteMoveTimed(
+          step.direction, static_cast<int>(step.steps), 120);
+        noteDiscreteOutcome(step.direction, static_cast<int>(step.steps), ok);
+        if (ok) {
+          break;
+        }
+        const bool retry_forward = stubborn_recovery_ &&
+          step.direction == explorer_mission::DIR_FORWARD &&
+          !explorer_mission::shouldTriggerStubbornRecovery(
+            consecutive_forward_fails_, forward_fail_trigger_);
+        if (!retry_forward || ++attempts >= std::max(1, forward_fail_trigger_)) {
+          return false;
+        }
       }
-      const auto goal_handle = future.get();
-      if (!goal_handle) {
-        return false;
-      }
-      auto result_future = discrete_move_client_->async_get_result(goal_handle);
-      if (result_future.wait_for(std::chrono::seconds(120)) != std::future_status::ready) {
-        discrete_move_client_->async_cancel_goal(goal_handle);
-        return false;
-      }
-      const auto wrapped = result_future.get();
-      if (wrapped.code != rclcpp_action::ResultCode::SUCCEEDED || !wrapped.result->success) {
-        return false;
-      }
-      updateRobotPoseFromTf();
     }
     return true;
+  }
+
+  bool sendDiscreteMoveTimed(uint8_t direction, int steps, int timeout_s)
+  {
+    DiscreteMove::Goal goal;
+    goal.direction = direction;
+    goal.steps = static_cast<uint32_t>(std::max(0, steps));
+    auto future = discrete_move_client_->async_send_goal(goal);
+    if (future.wait_for(std::chrono::seconds(timeout_s)) != std::future_status::ready) {
+      return false;
+    }
+    const auto goal_handle = future.get();
+    if (!goal_handle) {
+      return false;
+    }
+    auto result_future = discrete_move_client_->async_get_result(goal_handle);
+    if (result_future.wait_for(std::chrono::seconds(timeout_s)) != std::future_status::ready) {
+      discrete_move_client_->async_cancel_goal(goal_handle);
+      return false;
+    }
+    const auto wrapped = result_future.get();
+    if (wrapped.code != rclcpp_action::ResultCode::SUCCEEDED || !wrapped.result->success) {
+      return false;
+    }
+    updateRobotPoseFromTf();
+    return true;
+  }
+
+  bool runStubbornSequence()
+  {
+    const int tries = std::max(1, stubborn_max_tries_);
+    for (int i = 0; i < tries; ++i) {
+      const auto motion = explorer_mission::stubbornRecoveryMotion(i);
+      const bool ok = sendOneDiscreteMove(motion.direction, motion.steps);
+      noteDiscreteOutcome(
+        static_cast<uint8_t>(motion.direction), motion.steps, ok);
+      RCLCPP_WARN(
+        get_logger(),
+        "Stubborn try %d/%d dir=%d steps=%d ok=%d",
+        i + 1, tries, motion.direction, motion.steps, static_cast<int>(ok));
+      if (motion.is_forward && ok) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void noteDiscreteOutcome(uint8_t direction, int steps, bool ok)
+  {
+    const int n = std::max(0, steps);
+    episode_steps_ += n;
+    if (ok) {
+      updateRobotPoseFromTf();
+      if (traversed_xy_.size() < 4000) {
+        traversed_xy_.emplace_back(current_pos_.x, current_pos_.y);
+      }
+      if (direction == explorer_mission::DIR_FORWARD) {
+        consecutive_forward_fails_ = 0;
+      }
+    } else if (direction == explorer_mission::DIR_FORWARD) {
+      consecutive_forward_fails_ += std::max(1, n);
+    }
+    if (brain_) {
+      brain_->setEpisodeStep(episode_steps_ + blacklist_wait_steps_);
+    }
+  }
+
+  void noteInaccessibleVerdict(const cv::Point2f & goal_pos)
+  {
+    if (!gt_navmesh_check_) {
+      return;
+    }
+    const auto query = explorer_mission::queryNavmeshOdom(
+      gt_socket_path_, current_pos_.x, current_pos_.y, goal_pos.x, goal_pos.y);
+    const bool false_unreachable = query.ok &&
+      explorer_mission::isFalseUnreachable(true, query.reachable);
+    if (false_unreachable) {
+      ++false_unreachable_count_;
+    }
+    RCLCPP_WARN(
+      get_logger(),
+      "gt navmesh inaccessible check ok=%d reachable=%d geodesic=%.2f "
+      "false_unreachable=%d err='%s'",
+      static_cast<int>(query.ok), static_cast<int>(query.reachable),
+      query.geodesic_m, static_cast<int>(false_unreachable), query.error.c_str());
+  }
+
+  void writeAntistuckSummary(const std::string & reason) const
+  {
+    std::ofstream out("/tmp/antistuck_summary.json");
+    if (!out) {
+      return;
+    }
+    out << "{\n"
+        << "  \"false_unreachable_count\": " << false_unreachable_count_ << ",\n"
+        << "  \"stuck_events\": " << stuck_events_ << ",\n"
+        << "  \"recovery_success\": " << recovery_success_ << ",\n"
+        << "  \"episode_steps\": " << episode_steps_ << ",\n"
+        << "  \"termination_reason\": \"" << reason << "\"\n"
+        << "}\n";
   }
 
   int counter_{0};
@@ -1653,6 +1882,27 @@ private:
   double discrete_robot_radius_m_{0.20};
   double discrete_goal_tol_m_{0.40};
   bool discrete_allow_unknown_{true};
+  int blacklist_readmit_steps_{0};
+  int blacklist_max_retries_{3};
+  bool optimistic_plan_{false};
+  double optimistic_inflation_m_{0.10};
+  bool goal_relaxation_{false};
+  double unknown_step_cost_{1.0};
+  double greedy_clearance_weight_{0.0};
+  double greedy_min_clearance_m_{0.0};
+  bool stubborn_recovery_{false};
+  int stubborn_max_tries_{10};
+  int forward_fail_trigger_{10};
+  int step_budget_{0};
+  bool gt_navmesh_check_{false};
+  std::string gt_socket_path_{"/tmp/habitat_engine.sock"};
+  int episode_steps_{0};
+  int blacklist_wait_steps_{0};
+  int consecutive_forward_fails_{0};
+  int false_unreachable_count_{0};
+  int stuck_events_{0};
+  int recovery_success_{0};
+  std::vector<std::pair<double, double>> traversed_xy_;
   double frontier_detection_radius_{50.0};
   double frontier_exclusion_radius_{1.0};
   int min_contour_pixels_{15};
@@ -1664,7 +1914,7 @@ private:
   bool parent_to_nearest_node_{true};
   int early_nav_min_score_{3};
   int return_home_max_attempts_{20};
-  double unstick_min_clearance_m_{0.25};
+  double unstick_min_clearance_m_{explorer_mission::kWedgeClearanceM};
   double stuck_retreat_m_{explorer_mission::kDefaultStuckRetreatM};
   int unstick_max_steps_{8};
   int unstick_max_attempts_{explorer_mission::kDefaultMaxUnstickAttempts};

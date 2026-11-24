@@ -34,6 +34,11 @@ bool isDefinitiveGoalUnreachable(uint16_t compute_path_error_code);
 /// True when the failed NavigateToPose ran long enough to count as a real attempt.
 bool isSubstantiveNavAttempt(double nav_attempt_s, double min_s = kMinSubstantiveNavAttemptS);
 
+/// Clearance below this is a wedged start (death poses were ~0.05–0.10 m).
+/// A pose at 0.16 m still completed a lattice retreat (ablation 20261006); the
+/// old 0.25 m cutoff called that stuck and thrashed back and forth in place.
+constexpr double kWedgeClearanceM = 0.12;
+
 /// True when the robot has enough free-space clearance to treat NO_VALID_PATH as
 /// a goal problem rather than a wedged start (mass-blacklist hazard).
 bool isStartClearanceOk(double clearance_m, double min_clearance_m);
@@ -102,6 +107,8 @@ enum class TerminationReason : uint8_t
   kStuck = 1,
   kTimeout = 2,
   kInterrupted = 3,
+  /// Fixed action-step budget (Habitat-style). Coverage is whatever was mapped.
+  kStepBudget = 4,
   kUnknown = 255,
 };
 

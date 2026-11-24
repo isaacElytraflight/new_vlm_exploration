@@ -33,8 +33,26 @@ struct DiscreteNavConfig
   double goal_tol_m{0.40};
   /// Match Nav2 exploration: unknown is traversable until proven occupied.
   bool allow_unknown{true};
+  /// Cost of a translate step that lands on unknown. Values <= the action's
+  /// base cost leave today's costs unchanged (forward 1.0, backward 1.25).
+  double unknown_step_cost{1.0};
   int8_t occupied_threshold{50};
   std::size_t max_expansions{250000};
+};
+
+/// Extra attempts around planOnOccupancy. All flags default off, which is one
+/// conservative plan at `cfg.goal_tol_m` on the grid as published.
+struct AntistuckPlanOptions
+{
+  bool use_optimistic{false};
+  double optimistic_radius_m{0.10};
+  bool relax_goal{false};
+  /// Stamp cells the robot has occupied as free before planning.
+  bool stamp_traversed_free{false};
+  /// Force-free a disc around the start and the goal.
+  bool force_free_patches{false};
+  double free_patch_radius_m{0.20};
+  std::vector<std::pair<double, double>> traversed_xy;
 };
 
 struct DiscretePlanResult
@@ -58,6 +76,25 @@ DiscretePlanResult planOnOccupancy(
   double cx, double cy, double cyaw_deg,
   double gx, double gy, double /*gyaw_deg*/,
   const DiscreteNavConfig & cfg = {});
+
+/// Conservative plan, then (when enabled) goal-tolerance widening and an
+/// optimistic inflation radius. Occupied trail cells are cleared on both grids.
+DiscretePlanResult planWithFallbacks(
+  const nav_msgs::msg::OccupancyGrid & grid,
+  double cx, double cy, double cyaw_deg,
+  double gx, double gy,
+  const DiscreteNavConfig & cfg,
+  const AntistuckPlanOptions & options = {});
+
+/// Sum of forward/backward step lengths. Turns contribute 0.
+double discretePlanLengthM(const DiscretePlanResult & plan, double step_m = STEP_M);
+
+/// FNV-1a of occupancy values inside a square of half-width `radius_m`.
+uint64_t localOccupancyHash(
+  const nav_msgs::msg::OccupancyGrid & grid,
+  double x_m,
+  double y_m,
+  double radius_m);
 
 /// True when a discrete lattice path exists (same planner, no step list needed).
 bool discretePathExists(

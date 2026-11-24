@@ -55,11 +55,12 @@ buttons:
   - id: start-ablation
     label: Start Ablation Batch
     description: >-
-      Run the Goal B experiment matrix unattended (smoke config by default).
-      Resumes incomplete experiments (skips completed runs). Progress shows
-      completed/total and live exploration phase.
+      Run the anti-stuck greedy cells on JmbYfDe2QKZ. Check the cells to
+      compare; greedy_antistuck_all is the full replacement. Runs per brain
+      is the seed count. The old four-brain smoke matrix is
+      experiments/configs/smoke.yaml.
     kind: ablation
-    experimentConfig: experiments/configs/smoke.yaml
+    experimentConfig: experiments/configs/greedy_antistuck_ui.yaml
   - id: stop-ablation
     label: Stop Ablation
     description: Cancel the running ablation batch after the current run finishes cleanup

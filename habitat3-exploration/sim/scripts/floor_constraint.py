@@ -11,8 +11,10 @@ limit. This module:
 
 from __future__ import annotations
 
+import math
+import random
 from dataclasses import dataclass
-from typing import Iterable, List, Sequence
+from typing import Iterable, List, Sequence, Tuple
 
 
 # Empirically: Habitat default agent_max_climb (0.2) still connects stair
@@ -97,3 +99,38 @@ def select_spawn_with_clearance(
         if float(sample.clearance_m) >= float(min_clearance_m):
             return sample
     return max(samples, key=lambda s: (float(s.clearance_m), -abs(s.x), -abs(s.z)))
+
+
+def select_spawn_for_seed(
+    samples: Sequence[SpawnSample],
+    seed: int,
+    *,
+    min_clearance_m: float = DEFAULT_SPAWN_CLEARANCE_M,
+) -> Tuple[SpawnSample, float]:
+    """Pick a clearance-qualified spawn and a yaw from ``seed``.
+
+    The same candidate list and seed always return the same pose. Different
+    seeds index that list with ``random.Random``, so they do not all keep the
+    first point that clears the threshold (which made seed 0 and seed 1 share
+    a start whenever Habitat's pathfinder RNG was not actually reseeded).
+
+    Returns ``(sample, yaw_rad)`` with yaw in ``[0, 2π)``.
+    """
+    if not samples:
+        raise ValueError("no spawn samples")
+    qualified = [s for s in samples if float(s.clearance_m) >= float(min_clearance_m)]
+    pool: Sequence[SpawnSample] = qualified if qualified else samples
+    rng = random.Random(int(seed))
+    picked = pool[rng.randrange(len(pool))]
+    yaw = float(rng.random() * (2.0 * math.pi))
+    return picked, yaw
+
+
+def yaw_to_habitat_quat_coeffs(yaw_rad: float) -> Tuple[float, float, float, float]:
+    """Y-up yaw as habitat ``quat_from_coeffs`` order ``(x, y, z, w)``.
+
+    ``Agent.set_state`` indexes this 4-vector. A Magnum quaternion is not
+    subscriptable and crashes that path.
+    """
+    half = 0.5 * float(yaw_rad)
+    return (0.0, math.sin(half), 0.0, math.cos(half))

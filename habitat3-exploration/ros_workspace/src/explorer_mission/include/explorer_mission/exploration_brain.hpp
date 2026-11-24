@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -9,6 +10,7 @@
 
 #include <opencv2/core.hpp>
 
+#include "explorer_mission/antistuck.hpp"
 #include "explorer_mission/frontier_tree.hpp"
 
 namespace explorer_mission
@@ -19,6 +21,12 @@ struct FrontierCandidate
   /// For greedy/graph: stable id from the caller. For tree DFS: ignored (tree assigns ids).
   uint32_t id{0};
   cv::Point2f position;
+  /// Lattice path length in meters. < 0 means unknown (score falls back to Euclidean).
+  float path_distance_m{-1.f};
+  /// Distance-transform clearance at the frontier centroid, meters.
+  float clearance_m{0.f};
+  /// Occupancy hash within ~1 m. 0 means unknown (does not trigger map re-admission).
+  uint64_t local_map_hash{0};
 };
 
 enum class BrainAction
@@ -52,6 +60,14 @@ struct ExplorationBrainConfig
   /// Reject rediscovered frontiers within this radius of a dead pose.
   /// Survives id churn across detects (all brains).
   float dead_pose_radius_m{1.0f};
+  /// <= 0: permanent inaccessible removal (current behavior).
+  /// > 0: re-admit a blacklisted frontier after this many planner steps.
+  int blacklist_readmit_steps{0};
+  int blacklist_max_retries{3};
+  /// 0 keeps Euclidean nearest. > 0 uses path_distance - w * clearance.
+  float greedy_clearance_weight{0.f};
+  /// Skip frontiers closer to occupied cells than this. 0 disables the floor.
+  float greedy_min_clearance_m{0.f};
 };
 
 struct GraphEdge
@@ -125,6 +141,18 @@ public:
   virtual void softFailUnrated(uint8_t score = 1) = 0;
   virtual void onArrived(uint32_t goal_id, const cv::Point2f & pose) = 0;
   virtual void onNavFailed(uint32_t goal_id, bool mark_dead) = 0;
+
+  /// Planner-step clock used by timed blacklist re-admission.
+  virtual void setEpisodeStep(int /*step*/) {}
+  /// Age every blacklist entry. `local_hash` is the map hash at a stored pose
+  /// (0 when unknown). Entries that are not in this detect batch still re-admit
+  /// once their step window elapses, so an empty live set can finish.
+  virtual void tickBlacklist(
+    int /*step*/,
+    const std::function<uint64_t(float x, float y)> & /*local_hash*/) {}
+  /// Blacklisted frontiers that can still return to the live set.
+  virtual int pendingReadmitCount() const {return 0;}
+  virtual std::vector<BlacklistEvent> takeBlacklistEvents() {return {};}
 
   virtual BrainDecision selectNextGoal(const BrainContext & ctx) = 0;
 };

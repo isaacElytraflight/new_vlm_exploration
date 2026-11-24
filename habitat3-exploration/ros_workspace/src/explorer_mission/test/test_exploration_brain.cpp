@@ -650,6 +650,156 @@ TEST(VlmTreeDfsBrain, NavFailMarksDeadWithoutVisit_Negative)
   EXPECT_TRUE(brain->isDead(ids[0]));
 }
 
+TEST(GreedyNearestBrain, TimedBlacklistReadmitsAfterSteps_Positive)
+{
+  explorer_mission::ExplorationBrainConfig cfg;
+  cfg.blacklist_readmit_steps = 150;
+  cfg.blacklist_max_retries = 3;
+  cfg.dead_pose_radius_m = 0.5f;
+  const std::unique_ptr<explorer_mission::ExplorationBrain> brain =
+    explorer_mission::createExplorationBrain("greedy_nearest", cfg);
+  brain->onEpisodeStart(cv::Point2f(0.f, 0.f));
+  brain->setEpisodeStep(0);
+  explorer_mission::FrontierCandidate frontier{3u, cv::Point2f(2.f, 0.f)};
+  frontier.local_map_hash = 11;
+  brain->onFrontiersDetected({frontier});
+  brain->onNavFailed(3u, true);
+  EXPECT_FALSE(brain->isDead(3u));
+  EXPECT_EQ(brain->pendingReadmitCount(), 1);
+  const auto events = brain->takeBlacklistEvents();
+  ASSERT_EQ(events.size(), 1u);
+  EXPECT_STREQ(explorer_mission::blacklistReasonCStr(events[0].reason), "blacklist");
+  EXPECT_EQ(events[0].id, 3u);
+
+  brain->setEpisodeStep(150);
+  frontier.id = 8u;
+  brain->onFrontiersDetected({frontier});
+  const auto readmit = brain->takeBlacklistEvents();
+  ASSERT_EQ(readmit.size(), 1u);
+  EXPECT_STREQ(explorer_mission::blacklistReasonCStr(readmit[0].reason), "readmit_steps");
+  EXPECT_EQ(brain->pendingReadmitCount(), 0);
+  const auto decision = brain->selectNextGoal(
+    explorer_mission::BrainContext{cv::Point2f(0.f, 0.f)});
+  EXPECT_EQ(decision.action, explorer_mission::BrainAction::kNavigateTo);
+  EXPECT_EQ(decision.goal_id, 8u);
+}
+
+TEST(GreedyNearestBrain, UnmatchedBlacklistReadmitsOnClock_Positive)
+{
+  explorer_mission::ExplorationBrainConfig cfg;
+  cfg.blacklist_readmit_steps = 150;
+  cfg.blacklist_max_retries = 3;
+  cfg.dead_pose_radius_m = 0.5f;
+  const std::unique_ptr<explorer_mission::ExplorationBrain> brain =
+    explorer_mission::createExplorationBrain("greedy_nearest", cfg);
+  brain->onEpisodeStart(cv::Point2f(0.f, 0.f));
+  explorer_mission::FrontierCandidate blocked{3u, cv::Point2f(2.f, 0.f)};
+  blocked.local_map_hash = 11;
+  brain->onFrontiersDetected({blocked});
+  brain->onNavFailed(3u, true);
+  brain->takeBlacklistEvents();
+  EXPECT_EQ(brain->pendingReadmitCount(), 1);
+
+  // The blacklisted pose is gone from the detect set. The clock still expires it.
+  brain->tickBlacklist(150, [](float, float) {return static_cast<uint64_t>(11);});
+  const auto readmit = brain->takeBlacklistEvents();
+  ASSERT_EQ(readmit.size(), 1u);
+  EXPECT_STREQ(explorer_mission::blacklistReasonCStr(readmit[0].reason), "readmit_steps");
+  EXPECT_EQ(brain->pendingReadmitCount(), 0);
+
+  explorer_mission::FrontierCandidate other{9u, cv::Point2f(6.f, 0.f)};
+  brain->onFrontiersDetected({other});
+  const auto decision = brain->selectNextGoal(
+    explorer_mission::BrainContext{cv::Point2f(0.f, 0.f)});
+  EXPECT_EQ(decision.action, explorer_mission::BrainAction::kNavigateTo);
+  EXPECT_EQ(decision.goal_id, 9u);
+}
+
+TEST(GreedyNearestBrain, UnmatchedBlacklistStaysPendingBeforeWindow_Negative)
+{
+  explorer_mission::ExplorationBrainConfig cfg;
+  cfg.blacklist_readmit_steps = 150;
+  cfg.dead_pose_radius_m = 0.5f;
+  const std::unique_ptr<explorer_mission::ExplorationBrain> brain =
+    explorer_mission::createExplorationBrain("greedy_nearest", cfg);
+  brain->onEpisodeStart(cv::Point2f(0.f, 0.f));
+  explorer_mission::FrontierCandidate blocked{3u, cv::Point2f(2.f, 0.f)};
+  blocked.local_map_hash = 11;
+  brain->onFrontiersDetected({blocked});
+  brain->onNavFailed(3u, true);
+  brain->takeBlacklistEvents();
+
+  brain->tickBlacklist(10, [](float, float) {return static_cast<uint64_t>(11);});
+  EXPECT_TRUE(brain->takeBlacklistEvents().empty());
+  EXPECT_EQ(brain->pendingReadmitCount(), 1);
+  explorer_mission::FrontierCandidate again{9u, cv::Point2f(2.f, 0.f)};
+  again.local_map_hash = 11;
+  brain->onFrontiersDetected({again});
+  const auto decision = brain->selectNextGoal(
+    explorer_mission::BrainContext{cv::Point2f(0.f, 0.f)});
+  EXPECT_EQ(decision.action, explorer_mission::BrainAction::kComplete);
+}
+
+TEST(GreedyNearestBrain, BlacklistStaysOutBeforeReadmit_Negative)
+{
+  explorer_mission::ExplorationBrainConfig cfg;
+  cfg.blacklist_readmit_steps = 150;
+  cfg.dead_pose_radius_m = 0.5f;
+  const std::unique_ptr<explorer_mission::ExplorationBrain> brain =
+    explorer_mission::createExplorationBrain("greedy_nearest", cfg);
+  brain->onEpisodeStart(cv::Point2f(0.f, 0.f));
+  explorer_mission::FrontierCandidate frontier{3u, cv::Point2f(2.f, 0.f)};
+  frontier.local_map_hash = 11;
+  brain->onFrontiersDetected({frontier});
+  brain->onNavFailed(3u, true);
+  brain->takeBlacklistEvents();
+  brain->setEpisodeStep(10);
+  frontier.id = 9u;
+  brain->onFrontiersDetected({frontier});
+  EXPECT_TRUE(brain->takeBlacklistEvents().empty());
+  const auto decision = brain->selectNextGoal(
+    explorer_mission::BrainContext{cv::Point2f(0.f, 0.f)});
+  EXPECT_EQ(decision.action, explorer_mission::BrainAction::kComplete);
+}
+
+TEST(GreedyNearestBrain, ClearanceWeightPrefersOpenFrontier_Positive)
+{
+  explorer_mission::ExplorationBrainConfig cfg;
+  cfg.greedy_clearance_weight = 4.f;
+  cfg.greedy_min_clearance_m = 0.2f;
+  const std::unique_ptr<explorer_mission::ExplorationBrain> brain =
+    explorer_mission::createExplorationBrain("greedy_nearest", cfg);
+  brain->onEpisodeStart(cv::Point2f(0.f, 0.f));
+  explorer_mission::FrontierCandidate near{1u, cv::Point2f(1.f, 0.f)};
+  near.path_distance_m = 1.f;
+  near.clearance_m = 0.2f;
+  explorer_mission::FrontierCandidate open{2u, cv::Point2f(2.f, 0.f)};
+  open.path_distance_m = 2.f;
+  open.clearance_m = 1.0f;
+  brain->onFrontiersDetected({near, open});
+  const auto decision = brain->selectNextGoal(
+    explorer_mission::BrainContext{cv::Point2f(0.f, 0.f)});
+  EXPECT_EQ(decision.goal_id, 2u);
+  EXPECT_EQ(decision.detail, "greedy clearance-aware");
+}
+
+TEST(GreedyNearestBrain, ClearanceFloorSkipsTightFrontier_Negative)
+{
+  explorer_mission::ExplorationBrainConfig cfg;
+  cfg.greedy_clearance_weight = 1.f;
+  cfg.greedy_min_clearance_m = 0.2f;
+  const std::unique_ptr<explorer_mission::ExplorationBrain> brain =
+    explorer_mission::createExplorationBrain("greedy_nearest", cfg);
+  brain->onEpisodeStart(cv::Point2f(0.f, 0.f));
+  explorer_mission::FrontierCandidate tight{1u, cv::Point2f(1.f, 0.f)};
+  tight.clearance_m = 0.05f;
+  tight.path_distance_m = 1.f;
+  brain->onFrontiersDetected({tight});
+  const auto decision = brain->selectNextGoal(
+    explorer_mission::BrainContext{cv::Point2f(0.f, 0.f)});
+  EXPECT_EQ(decision.action, explorer_mission::BrainAction::kComplete);
+}
+
 int main(int argc, char ** argv)
 {
   ::testing::InitGoogleTest(&argc, argv);

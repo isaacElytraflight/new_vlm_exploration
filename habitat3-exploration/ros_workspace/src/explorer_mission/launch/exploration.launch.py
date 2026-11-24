@@ -1,10 +1,36 @@
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
+
+
+def _explore_node(context, *_args, **_kwargs):
+    def arg(name: str) -> str:
+        return LaunchConfiguration(name).perform(context)
+
+    params = [{
+        "map_frame": arg("map_frame"),
+        "base_frame": arg("base_frame"),
+        "navigation_mode": arg("navigation_mode"),
+        "frontier_detection_radius": float(arg("frontier_detection_radius")),
+        "frontier_exclusion_radius": float(arg("frontier_exclusion_radius")),
+        "publish_debug_topics": arg("publish_debug_topics").lower() == "true",
+        "brain_id": arg("brain_id"),
+        "dfs_prefer_highest_openness": True,
+    }]
+    extra = arg("antistuck_params_file").strip()
+    if extra:
+        params.append(extra)
+    return [Node(
+        package="explorer_mission",
+        executable="explore_node",
+        name="explore",
+        parameters=params,
+        output="screen",
+    )]
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -15,11 +41,6 @@ def generate_launch_description() -> LaunchDescription:
     habitat_socket_path = LaunchConfiguration("habitat_socket_path")
     publish_hz = LaunchConfiguration("publish_hz")
     use_privileged_map = LaunchConfiguration("use_privileged_map")
-    navigation_mode = LaunchConfiguration("navigation_mode")
-    frontier_detection_radius = LaunchConfiguration("frontier_detection_radius")
-    frontier_exclusion_radius = LaunchConfiguration("frontier_exclusion_radius")
-    publish_debug_topics = LaunchConfiguration("publish_debug_topics")
-    brain_id = LaunchConfiguration("brain_id")
 
     bridge_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource([
@@ -49,6 +70,7 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("frontier_exclusion_radius", default_value="1.0"),
         DeclareLaunchArgument("publish_debug_topics", default_value="false"),
         DeclareLaunchArgument("brain_id", default_value="vlm_tree_dfs"),
+        DeclareLaunchArgument("antistuck_params_file", default_value=""),
 
         bridge_launch,
 
@@ -83,22 +105,7 @@ def generate_launch_description() -> LaunchDescription:
             name="frontier_vlm_client",
             output="screen",
         ),
-        Node(
-            package="explorer_mission",
-            executable="explore_node",
-            name="explore",
-            parameters=[{
-                "map_frame": map_frame,
-                "base_frame": base_frame,
-                "navigation_mode": navigation_mode,
-                "frontier_detection_radius": frontier_detection_radius,
-                "frontier_exclusion_radius": frontier_exclusion_radius,
-                "publish_debug_topics": publish_debug_topics,
-                "brain_id": brain_id,
-                "dfs_prefer_highest_openness": True,
-            }],
-            output="screen",
-        ),
+        OpaqueFunction(function=_explore_node),
         Node(
             package="explorer_mission",
             executable="maprender_node",

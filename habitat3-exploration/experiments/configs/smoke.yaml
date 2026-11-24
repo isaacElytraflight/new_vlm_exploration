@@ -7,7 +7,7 @@ timeout_s: 7200
 artifact_root: sim/data/experiments
 
 eval:
-  fov_deg: 360
+  fov_deg: 90
   reveal_radius_m: 5.0
 
 algorithms:

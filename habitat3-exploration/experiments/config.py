@@ -17,7 +17,7 @@ DEFAULT_SCENE_ROOT = "/data/scene_datasets/mp3d"
 
 @dataclass(frozen=True)
 class EvalConfig:
-    fov_deg: float = 360.0
+    fov_deg: float = 90.0
     reveal_radius_m: float = 5.0
 
 
@@ -55,7 +55,7 @@ class ExperimentConfig:
 
         eval_raw = data.get("eval") or {}
         eval_cfg = EvalConfig(
-            fov_deg=float(eval_raw.get("fov_deg", 360.0)),
+            fov_deg=float(eval_raw.get("fov_deg", 90.0)),
             reveal_radius_m=float(eval_raw.get("reveal_radius_m", 5.0)),
         )
         artifact = data.get("artifact_root")

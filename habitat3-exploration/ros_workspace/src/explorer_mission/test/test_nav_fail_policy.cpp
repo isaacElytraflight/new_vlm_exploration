@@ -25,6 +25,7 @@ using explorer_mission::shouldAcceptBrainComplete;
 using explorer_mission::kMaxWedgedKeepLivePerGoal;
 using explorer_mission::Pose2d;
 using explorer_mission::kDefaultStuckRetreatM;
+using explorer_mission::kWedgeClearanceM;
 using explorer_mission::shortRetreatTarget;
 
 TEST(NavFailPolicyHarness, RunnerExecutesAssertions)
@@ -72,6 +73,26 @@ TEST(NavFailPolicy, PriorOkDefinitiveWithClearStartMeansInaccessible_Positive)
   EXPECT_EQ(
     classifyNewGoalNavFailure(true, true, false, true, /*start_ok=*/true),
     NewGoalFailClass::kInaccessible);
+}
+
+TEST(NavFailPolicy, NavigableNearWallIsNotWedged_Positive)
+{
+  // 20261006 seed loop: clearance 0.164 m, lattice retreat of 0.99 m succeeded,
+  // then thrash walked back. That pose can move; the frontier has no path.
+  EXPECT_GT(kWedgeClearanceM, 0.10);
+  EXPECT_LT(kWedgeClearanceM, 0.164);
+  EXPECT_TRUE(isStartClearanceOk(0.164, kWedgeClearanceM));
+  EXPECT_EQ(
+    classifyNewGoalNavFailure(true, true, false, true, /*start_ok=*/true),
+    NewGoalFailClass::kInaccessible);
+}
+
+TEST(NavFailPolicy, DeathPoseClearanceStaysWedged_Negative)
+{
+  EXPECT_FALSE(isStartClearanceOk(0.09, kWedgeClearanceM));
+  EXPECT_EQ(
+    classifyNewGoalNavFailure(true, true, false, true, /*start_ok=*/false),
+    NewGoalFailClass::kStuck);
 }
 
 TEST(NavFailPolicy, WedgedStartWithNoPathMeansStuck_NotBlacklist_Positive)
@@ -174,7 +195,9 @@ TEST(NavFailPolicy, MissingPriorMeansStuck_Negative)
 TEST(TerminationReason, RoundTripStrings_Positive)
 {
   EXPECT_STREQ(terminationReasonCStr(TerminationReason::kSuccess), "success");
+  EXPECT_STREQ(terminationReasonCStr(TerminationReason::kStepBudget), "step_budget");
   EXPECT_EQ(terminationReasonFromString("stuck"), TerminationReason::kStuck);
+  EXPECT_EQ(terminationReasonFromString("step_budget"), TerminationReason::kStepBudget);
 }
 
 TEST(TerminationReason, UnknownString_Negative)

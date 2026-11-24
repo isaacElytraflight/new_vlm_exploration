@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +33,18 @@ from explorer_bridge.habitat_ipc import DEFAULT_SOCKET_PATH, HabitatIpcClient, H
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _read_spawn_record(path: Path | None = None) -> Optional[Dict[str, Any]]:
+    """World-frame spawn written by habitat_engine (not the odom origin)."""
+    spawn_path = path or Path("/tmp/habitat_spawn.json")
+    try:
+        data = json.loads(spawn_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data
 
 
 def write_episode_progress(path: Path | None, *, phase: str, detail: str) -> None:
@@ -75,6 +88,7 @@ class ExperimentCollector(Node):
         self._last_sample_mono = 0.0
         self._last_progress_mono = 0.0
         self._latest_cov = 0.0
+        self._antistuck_csv = ""
 
         status_qos = QoSProfile(
             depth=1,
@@ -179,12 +193,34 @@ class ExperimentCollector(Node):
         if gt_m2 > 0.0:
             final_cov = max(0.0, min(1.0, mapped_m2 / gt_m2))
 
+        spawn = _read_spawn_record()
+        summary_path = Path("/tmp/antistuck_summary.json")
+        try:
+            summary_text = summary_path.read_text(encoding="utf-8")
+        except OSError:
+            summary_text = ""
+        # Local import: collector runs from sim/scripts, experiments is on the repo path
+        # only when the host orchestrator launches it inside the container with PYTHONPATH.
+        try:
+            from experiments.antistuck import antistuck_csv_row, load_antistuck_summary, render_antistuck_csv
+        except ImportError:
+            sys.path.insert(0, "/workspace")
+            from experiments.antistuck import antistuck_csv_row, load_antistuck_summary, render_antistuck_csv
+        summary = load_antistuck_summary(summary_text)
+        reason = self._termination_reason or (
+            "timeout" if status == "timeout" else ("unknown" if status != "completed" else "success")
+        )
+        if summary.get("termination_reason"):
+            reason = str(summary["termination_reason"]) or reason
+        csv_row = antistuck_csv_row(summary, final_coverage=float(final_cov), termination_reason=reason)
+        self._antistuck_csv = render_antistuck_csv(csv_row)
         return {
             "status": status,
             "error_message": error_message,
-            "termination_reason": self._termination_reason or (
-                "timeout" if status == "timeout" else ("unknown" if status != "completed" else "success")
-            ),
+            "termination_reason": reason,
+            "false_unreachable_count": csv_row["false_unreachable_count"],
+            "stuck_events": csv_row["stuck_events"],
+            "recovery_success": csv_row["recovery_success"],
             "started_at": self._started_at,
             "finished_at": utc_now_iso(),
             "duration_s": float(elapsed),
@@ -192,6 +228,8 @@ class ExperimentCollector(Node):
             "mapped_m2": mapped_m2,
             "gt_m2": gt_m2,
             "final_coverage": float(final_cov),
+            "coverage_definition": "privileged_traversable_fraction",
+            "spawn_habitat": spawn,
             "phase": self._phase,
             "detail": self._detail,
             "coverage_samples": self._coverage_samples,
@@ -227,6 +265,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         rclpy.shutdown()
 
     args.output.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    csv_path = args.output.with_name("antistuck_summary.csv")
+    if node._antistuck_csv:
+        csv_path.write_text(node._antistuck_csv, encoding="utf-8")
     print(json.dumps({"status": payload["status"], "output": str(args.output)}))
     return 0 if payload["status"] == "completed" else 1
 

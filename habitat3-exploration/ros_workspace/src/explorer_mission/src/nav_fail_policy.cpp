@@ -98,6 +98,8 @@ const char * terminationReasonCStr(TerminationReason reason)
       return "timeout";
     case TerminationReason::kInterrupted:
       return "interrupted";
+    case TerminationReason::kStepBudget:
+      return "step_budget";
     case TerminationReason::kUnknown:
     default:
       return "unknown";
@@ -117,6 +119,9 @@ TerminationReason terminationReasonFromString(const std::string & s)
   }
   if (s == "interrupted") {
     return TerminationReason::kInterrupted;
+  }
+  if (s == "step_budget") {
+    return TerminationReason::kStepBudget;
   }
   return TerminationReason::kUnknown;
 }

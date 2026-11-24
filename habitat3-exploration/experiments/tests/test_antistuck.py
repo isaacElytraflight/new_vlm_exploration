@@ -1,0 +1,124 @@
+"""Anti-stuck config overlay and per-run CSV."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from experiments.antistuck import (  # noqa: E402
+    antistuck_csv_row,
+    antistuck_params_yaml,
+    load_antistuck_summary,
+    render_antistuck_csv,
+)
+from experiments.config import ExperimentConfig, expand_matrix  # noqa: E402
+from experiments.profiles import resolve_algorithm_profile  # noqa: E402
+
+
+def test_harness_positive():
+    assert 1 + 1 == 2
+
+
+def test_harness_negative():
+    with pytest.raises(AssertionError):
+        assert 1 == 2
+
+
+def test_disabled_profile_matches_current_behavior_positive():
+    profile = resolve_algorithm_profile({"id": "greedy_nearest", "brain": "greedy_nearest"})
+    assert profile.blacklist_readmit_steps == 0
+    assert profile.optimistic_plan is False
+    assert profile.goal_relaxation is False
+    assert profile.greedy_clearance_weight == 0.0
+    assert profile.stubborn_recovery is False
+    assert profile.step_budget == 0
+    text = antistuck_params_yaml(profile)
+    assert "blacklist_readmit_steps: 0" in text
+    assert "optimistic_plan: false" in text
+    assert "greedy_clearance_weight: 0.0" in text
+
+
+def test_cell_overlay_enables_one_feature_positive():
+    profile = resolve_algorithm_profile(
+        {
+            "id": "greedy_blacklist",
+            "brain": "greedy_nearest",
+            "blacklist_readmit_steps": 150,
+            "blacklist_max_retries": 3,
+        }
+    )
+    assert profile.blacklist_readmit_steps == 150
+    assert profile.optimistic_plan is False
+    assert profile.brain_id == "greedy_nearest"
+
+
+def test_bad_summary_json_is_empty_negative():
+    summary = load_antistuck_summary("not-json")
+    assert summary["false_unreachable_count"] == 0
+    assert summary["stuck_events"] == 0
+
+
+def test_csv_row_uses_collector_coverage_positive():
+    summary = load_antistuck_summary(
+        '{"false_unreachable_count": 4, "stuck_events": 2, '
+        '"recovery_success": 1, "termination_reason": "step_budget"}'
+    )
+    row = antistuck_csv_row(summary, final_coverage=0.81, termination_reason="step_budget")
+    text = render_antistuck_csv(row)
+    assert text.splitlines()[0] == (
+        "false_unreachable_count,stuck_events,recovery_success,"
+        "final_coverage,termination_reason"
+    )
+    assert "4,2,1,0.81,step_budget" in text
+
+
+def test_greedy_stress_matrix_covers_ablation_cells_positive():
+    cfg = ExperimentConfig.from_yaml(
+        Path(__file__).resolve().parents[1] / "configs" / "greedy_stress.yaml"
+    )
+    specs = list(expand_matrix(cfg))
+    ids = {s.algorithm_id for s in specs}
+    assert ids == {
+        "greedy_baseline",
+        "greedy_blacklist",
+        "greedy_optimistic",
+        "greedy_goal_relax",
+        "greedy_clearance",
+        "greedy_antistuck_all",
+    }
+    assert set(cfg.scenes) == {"JmbYfDe2QKZ", "17DRP5sb8fy", "1LXtFkjw3qL"}
+    assert cfg.n_runs_per_cell >= 20
+    assert len(specs) == len(ids) * len(cfg.scenes) * cfg.n_runs_per_cell
+    by_id = {}
+    for spec in specs:
+        by_id.setdefault(spec.algorithm_id, spec.profile)
+    assert by_id["greedy_baseline"].blacklist_readmit_steps == 0
+    assert by_id["greedy_blacklist"].blacklist_readmit_steps == 150
+    assert by_id["greedy_optimistic"].optimistic_plan is True
+    assert by_id["greedy_goal_relax"].goal_relaxation is True
+    assert by_id["greedy_clearance"].greedy_clearance_weight > 0
+    assert by_id["greedy_antistuck_all"].stubborn_recovery is True
+    assert by_id["greedy_antistuck_all"].step_budget == 1000
+    assert by_id["greedy_baseline"].gt_navmesh_check is True
+
+
+def test_elytra_ui_config_is_one_local_scene_positive():
+    cfg_path = Path(__file__).resolve().parents[1] / "configs" / "greedy_antistuck_ui.yaml"
+    cfg = ExperimentConfig.from_yaml(cfg_path)
+    assert list(cfg.scenes) == ["JmbYfDe2QKZ"]
+    specs = list(expand_matrix(cfg))
+    ids = {s.algorithm_id for s in specs}
+    assert "greedy_antistuck_all" in ids
+    assert "greedy_blacklist" in ids
+    full = next(s.profile for s in specs if s.algorithm_id == "greedy_antistuck_all")
+    assert full.optimistic_plan is True
+    assert full.goal_relaxation is True
+    assert full.stubborn_recovery is True
+    project = (_ROOT / "project.yaml").read_text(encoding="utf-8")
+    assert "experiments/configs/greedy_antistuck_ui.yaml" in project

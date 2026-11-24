@@ -5,7 +5,10 @@
 #include <cstdint>
 #include <queue>
 #include <unordered_map>
+#include <utility>
 #include <vector>
+
+#include "explorer_mission/antistuck.hpp"
 
 namespace explorer_mission
 {
@@ -165,6 +168,72 @@ bool poseClear(
   return true;
 }
 
+double translateCost(
+  const nav_msgs::msg::OccupancyGrid & grid,
+  double x, double y,
+  double base_cost,
+  const DiscreteNavConfig & cfg)
+{
+  int col = 0;
+  int row = 0;
+  if (!worldToCell(grid, x, y, &col, &row)) {
+    return base_cost;
+  }
+  const int8_t v = cellValue(grid, col, row);
+  if (v < 0 && cfg.unknown_step_cost > base_cost) {
+    return cfg.unknown_step_cost;
+  }
+  return base_cost;
+}
+
+void stampCellFree(nav_msgs::msg::OccupancyGrid & grid, double x, double y)
+{
+  int col = 0;
+  int row = 0;
+  if (!worldToCell(grid, x, y, &col, &row)) {
+    return;
+  }
+  const std::size_t idx =
+    static_cast<std::size_t>(row) * static_cast<std::size_t>(grid.info.width) +
+    static_cast<std::size_t>(col);
+  if (idx < grid.data.size()) {
+    grid.data[idx] = 0;
+  }
+}
+
+void stampDiscFree(
+  nav_msgs::msg::OccupancyGrid & grid, double x, double y, double radius_m)
+{
+  if (radius_m <= 0.0 || grid.info.resolution <= 0.0) {
+    stampCellFree(grid, x, y);
+    return;
+  }
+  const double res = grid.info.resolution;
+  const int reach = static_cast<int>(std::ceil(radius_m / res));
+  int col = 0;
+  int row = 0;
+  if (!worldToCell(grid, x, y, &col, &row)) {
+    return;
+  }
+  const int w = static_cast<int>(grid.info.width);
+  const int h = static_cast<int>(grid.info.height);
+  for (int dr = -reach; dr <= reach; ++dr) {
+    for (int dc = -reach; dc <= reach; ++dc) {
+      const double dist = std::hypot(static_cast<double>(dc), static_cast<double>(dr)) * res;
+      if (dist > radius_m) {
+        continue;
+      }
+      const int c = col + dc;
+      const int r = row + dr;
+      if (c < 0 || r < 0 || c >= w || r >= h) {
+        continue;
+      }
+      grid.data[static_cast<std::size_t>(r) * static_cast<std::size_t>(w) +
+        static_cast<std::size_t>(c)] = 0;
+    }
+  }
+}
+
 void appendTurnSteps(std::vector<NavigationStep> & plan, double turn_deg)
 {
   if (std::abs(turn_deg) < 1e-6) {
@@ -312,12 +381,14 @@ DiscretePlanResult planOnOccupancy(
       int nyaw;
       double cost;
     };
-    const Candidate cands[4] = {
+    Candidate cands[4] = {
       {DIR_FORWARD, cur.x + step * cos_y, cur.y + step * sin_y, cur.key.yaw, 1.0},
       {DIR_BACKWARD, cur.x - step * cos_y, cur.y - step * sin_y, cur.key.yaw, 1.25},
       {DIR_TURN_LEFT, cur.x, cur.y, (cur.key.yaw + 1) % YAW_BINS, 0.55},
       {DIR_TURN_RIGHT, cur.x, cur.y, (cur.key.yaw + YAW_BINS - 1) % YAW_BINS, 0.55},
     };
+    cands[0].cost = translateCost(grid, cands[0].nx, cands[0].ny, cands[0].cost, cfg);
+    cands[1].cost = translateCost(grid, cands[1].nx, cands[1].ny, cands[1].cost, cfg);
 
     for (const Candidate & cand : cands) {
       if ((cand.action == DIR_FORWARD || cand.action == DIR_BACKWARD) &&
@@ -361,6 +432,97 @@ DiscretePlanResult planOnOccupancy(
   out.steps = compactDiscreteActions(actions);
   out.ok = true;
   return out;
+}
+
+DiscretePlanResult planWithFallbacks(
+  const nav_msgs::msg::OccupancyGrid & grid,
+  double cx, double cy, double cyaw_deg,
+  double gx, double gy,
+  const DiscreteNavConfig & cfg,
+  const AntistuckPlanOptions & options)
+{
+  const bool mutate = options.stamp_traversed_free || options.force_free_patches;
+  nav_msgs::msg::OccupancyGrid prepared;
+  const nav_msgs::msg::OccupancyGrid * used = &grid;
+  if (mutate) {
+    prepared = grid;
+    if (options.stamp_traversed_free) {
+      for (const auto & xy : options.traversed_xy) {
+        stampCellFree(prepared, xy.first, xy.second);
+      }
+    }
+    if (options.force_free_patches) {
+      stampDiscFree(prepared, cx, cy, options.free_patch_radius_m);
+      stampDiscFree(prepared, gx, gy, options.free_patch_radius_m);
+    }
+    used = &prepared;
+  }
+
+  const std::vector<double> tols = goalToleranceSchedule(options.relax_goal, cfg.goal_tol_m);
+  auto try_radius = [&](double radius) {
+    DiscreteNavConfig attempt = cfg;
+    attempt.robot_radius_m = radius;
+    DiscretePlanResult last;
+    for (const double tol : tols) {
+      attempt.goal_tol_m = tol;
+      last = planOnOccupancy(*used, cx, cy, cyaw_deg, gx, gy, 0.0, attempt);
+      if (last.ok) {
+        return last;
+      }
+    }
+    return last;
+  };
+
+  DiscretePlanResult conservative = try_radius(cfg.robot_radius_m);
+  if (conservative.ok || !options.use_optimistic) {
+    return conservative;
+  }
+  const double optimistic = options.optimistic_radius_m > 0.0 ?
+    options.optimistic_radius_m : 0.10;
+  return try_radius(optimistic);
+}
+
+double discretePlanLengthM(const DiscretePlanResult & plan, double step_m)
+{
+  const double step = step_m > 0.0 ? step_m : STEP_M;
+  double meters = 0.0;
+  for (const NavigationStep & s : plan.steps) {
+    if (s.direction == DIR_FORWARD || s.direction == DIR_BACKWARD) {
+      meters += static_cast<double>(s.steps) * step;
+    }
+  }
+  return meters;
+}
+
+uint64_t localOccupancyHash(
+  const nav_msgs::msg::OccupancyGrid & grid,
+  double x_m,
+  double y_m,
+  double radius_m)
+{
+  uint64_t hash = 14695981039346656037ull;
+  int col = 0;
+  int row = 0;
+  if (!worldToCell(grid, x_m, y_m, &col, &row) || grid.info.resolution <= 0.0) {
+    return 0;
+  }
+  const int reach = std::max(1, static_cast<int>(std::ceil(radius_m / grid.info.resolution)));
+  const int w = static_cast<int>(grid.info.width);
+  const int h = static_cast<int>(grid.info.height);
+  auto mix = [&hash](uint8_t byte) {
+    hash ^= static_cast<uint64_t>(byte);
+    hash *= 1099511628211ull;
+  };
+  for (int r = row - reach; r <= row + reach; ++r) {
+    for (int c = col - reach; c <= col + reach; ++c) {
+      int8_t v = -1;
+      if (c >= 0 && r >= 0 && c < w && r < h) {
+        v = cellValue(grid, c, r);
+      }
+      mix(static_cast<uint8_t>(v));
+    }
+  }
+  return hash == 0 ? 1 : hash;
 }
 
 bool discretePathExists(

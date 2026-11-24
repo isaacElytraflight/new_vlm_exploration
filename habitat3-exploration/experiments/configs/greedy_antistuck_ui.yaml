@@ -1,0 +1,66 @@
+# Elytra "Start Ablation Batch" uses this file.
+# Same cells as greedy_stress.yaml, limited to the scene already on disk.
+# The UI "Runs per brain" value overrides n_runs_per_cell.
+
+experiment_id: greedy_antistuck_ui
+n_runs_per_cell: 1
+timeout_s: 1200
+artifact_root: sim/data/experiments
+
+eval:
+  fov_deg: 90
+  reveal_radius_m: 5.0
+
+algorithms:
+  - id: greedy_baseline
+    brain: greedy_nearest
+    gt_navmesh_check: true
+
+  - id: greedy_blacklist
+    brain: greedy_nearest
+    blacklist_readmit_steps: 150
+    blacklist_max_retries: 3
+    gt_navmesh_check: true
+
+  - id: greedy_optimistic
+    brain: greedy_nearest
+    optimistic_plan: true
+    optimistic_inflation_m: 0.10
+    discrete_robot_radius_m: 0.22
+    gt_navmesh_check: true
+
+  - id: greedy_goal_relax
+    brain: greedy_nearest
+    goal_relaxation: true
+    unknown_step_cost: 4.0
+    gt_navmesh_check: true
+
+  - id: greedy_clearance
+    brain: greedy_nearest
+    greedy_clearance_weight: 1.0
+    greedy_min_clearance_m: 0.20
+    gt_navmesh_check: true
+
+  - id: greedy_antistuck_all
+    brain: greedy_nearest
+    blacklist_readmit_steps: 150
+    blacklist_max_retries: 3
+    optimistic_plan: true
+    optimistic_inflation_m: 0.10
+    discrete_robot_radius_m: 0.22
+    goal_relaxation: true
+    unknown_step_cost: 4.0
+    greedy_clearance_weight: 1.0
+    greedy_min_clearance_m: 0.20
+    stubborn_recovery: true
+    stubborn_max_tries: 10
+    forward_fail_trigger: 10
+    step_budget: 1000
+    gt_navmesh_check: true
+
+scenes:
+  - JmbYfDe2QKZ
+
+seeds:
+  mode: sequential
+  start: 0
