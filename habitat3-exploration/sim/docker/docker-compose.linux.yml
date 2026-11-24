@@ -26,6 +26,8 @@ services:
       - ../scripts:/workspace/scripts
       - ../../ros_workspace/src:/opt/explorer_workspace/ros_workspace/src
       - ../../missions:/workspace/missions
+      # experiment_collect.py imports experiments.antistuck from /workspace.
+      - ../../experiments:/workspace/experiments:ro
     deploy:
       resources:
         limits:

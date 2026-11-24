@@ -290,6 +290,7 @@ public:
   void startExploration()
   {
     RCLCPP_INFO(get_logger(), "Exploration started (brain=%s)", brain_->id().c_str());
+    episode_t0_ = std::chrono::steady_clock::now();
     updateRobotPoseFromTf();
     brain_->onEpisodeStart(current_pos_);
     scanned_detect_keys_.clear();
@@ -2124,6 +2125,7 @@ private:
         << "  \"stuck_events\": " << stuck_events_ << ",\n"
         << "  \"recovery_success\": " << recovery_success_ << ",\n"
         << "  \"episode_steps\": " << episode_steps_ << ",\n"
+        << "  \"episode_wall_s\": " << std::chrono::duration<double>(std::chrono::steady_clock::now() - episode_t0_).count() << ",\n"
         << "  \"gridmap_split\": " << (gridmap_split_ ? "true" : "false") << ",\n"
         << "  \"split_global_plans\": " << split_global_plans_ << ",\n"
         << "  \"split_waypoints_total\": " << split_waypoints_total_ << ",\n"
@@ -2170,6 +2172,7 @@ private:
   int recovery_success_{0};
   std::vector<std::pair<double, double>> traversed_xy_;
   bool gridmap_split_{false};
+  std::chrono::steady_clock::time_point episode_t0_{std::chrono::steady_clock::now()};
   std::string local_grid_topic_{"/local_grid_map"};
   double split_global_radius_m_{-1.0};
   double split_local_radius_m_{0.12};
@@ -2273,6 +2276,13 @@ int main(int argc, char ** argv)
     rc = 1;
   } else {
     node->startExploration();
+    // Linger so the latched exploration/status ("complete" + termination
+    // reason) stays available to late subscribers (experiment collector).
+    // On native Linux an episode can finish before the collector starts.
+    // stop_sim.sh / Ctrl-C ends the process.
+    while (rclcpp::ok()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
   }
 
   executor.cancel();
