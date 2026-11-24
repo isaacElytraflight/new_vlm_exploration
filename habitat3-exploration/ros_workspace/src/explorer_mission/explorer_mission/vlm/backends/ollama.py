@@ -107,20 +107,34 @@ class OllamaBackend:
         self,
         history: Sequence[dict],
         prompt: str,
-        images: Sequence[CompressedImage],
+        images: Sequence[CompressedImage] | None = None,
         num_predict: int | None = None,
+        images_b64: Sequence[str] | None = None,
     ) -> str:
-        """One chat turn with prior text-only turns (persistent session per run)."""
-        image_b64_list = [
-            compressed_to_base64_jpeg(msg, max_edge=self._max_edge) for msg in images
+        """One chat turn after prior turns (persistent session per run).
+
+        History entries are Ollama chat messages; they may carry their own
+        base64 "images" (e.g. earlier maps). Sampling is env-selectable:
+        VLM_LOCAL_TEMPERATURE / _TOP_P / _TOP_K, VLM_LOCAL_NUM_CTX.
+        """
+        image_b64_list = list(images_b64) if images_b64 is not None else [
+            compressed_to_base64_jpeg(msg, max_edge=self._max_edge) for msg in (images or [])
         ]
         messages = list(history) + [
             {"role": "user", "content": prompt, "images": image_b64_list}
         ]
-        options = {"num_predict": int(num_predict or self._num_predict)}
+        options: dict = {"num_predict": int(num_predict or self._num_predict)}
         num_ctx = int(os.getenv("VLM_LOCAL_NUM_CTX", "0") or 0)
         if num_ctx > 0:
             options["num_ctx"] = num_ctx
+        for env, key, cast in (
+            ("VLM_LOCAL_TEMPERATURE", "temperature", float),
+            ("VLM_LOCAL_TOP_P", "top_p", float),
+            ("VLM_LOCAL_TOP_K", "top_k", int),
+        ):
+            raw = os.getenv(env, "").strip()
+            if raw:
+                options[key] = cast(raw)
         try:
             response = requests.post(
                 urljoin(self._base_url + "/", "api/chat"),
@@ -139,7 +153,9 @@ class OllamaBackend:
             raise OllamaBackendError(
                 f"Ollama chat failed ({response.status_code}): {response.text[:240]}"
             )
-        message = response.json().get("message", {})
+        payload = response.json()
+        self.last_prompt_tokens = payload.get("prompt_eval_count")
+        message = payload.get("message", {})
         return str(message.get("content", "") if isinstance(message, dict) else "")
 
     def query(self, prompt: str, images: Sequence[tuple[str, CompressedImage]]) -> str:

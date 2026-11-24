@@ -19,7 +19,7 @@ from explorer_msgs.msg import FrontierOpennessScores
 from explorer_mission.vlm.backends import get_backend
 from explorer_mission.vlm.backends.ollama import OllamaBackendError
 from explorer_mission.vlm.gemini_auth import GeminiApiKeyError
-from explorer_mission.vlm.parsing import parse_openness_result
+from explorer_mission.vlm.parsing import compressed_to_base64_jpeg, parse_openness_result
 
 OPENNESS_PROMPT = (
     "You are a small, ground-based exploration robot mapping the inside of a building. "
@@ -227,9 +227,13 @@ def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
     error = ""
     choice = None
     query_chat = getattr(node._backend, "query_chat", None)
+    map_b64 = ""
     try:
         if query_chat is not None:
-            raw = query_chat(node._history, prompt, [map_img] + [img for _, img in views],
+            max_edge = int(os.getenv("VLM_LOCAL_MAX_EDGE", "512"))
+            map_b64 = compressed_to_base64_jpeg(map_img, max_edge=max_edge)
+            imgs = [map_b64] + [compressed_to_base64_jpeg(img, max_edge=max_edge) for _, img in views]
+            raw = query_chat(node._history, prompt, images_b64=imgs,
                              num_predict=int(os.getenv("VLM_CHOICE_NUM_PREDICT", "24")))
         else:
             raw = node._backend.query(
@@ -246,20 +250,33 @@ def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
         choice = 1  # nearest (views are sorted nearest-first)
     chosen_id = views[choice - 1][0]
     # Persistent session memory: text of earlier turns (images not resent).
-    # Compact text so the session fits a 4k context on a 6 GB laptop GPU.
-    node._history.append({"role": "user", "content": (
-        f"Decision point {node._decisions}: {n} candidate frontiers "
-        "(map and camera views omitted from memory)."
-    )})
+    # Session memory (thesis: persistent chat). The last VLM_CHOICE_HISTORY_IMAGES
+    # turns keep their map image; older turns and all camera views are text only,
+    # so the session fits num_ctx on a 6 GB laptop GPU.
+    keep_imgs = int(os.getenv("VLM_CHOICE_HISTORY_IMAGES", "6"))
+    turn = {"role": "user", "content": (
+        f"Decision point {node._decisions}: {n} candidate frontiers"
+        + (" (map shown; camera views omitted from memory)." if keep_imgs > 0 and map_b64
+           else " (map and camera views omitted from memory).")
+    )}
+    if keep_imgs > 0 and map_b64:
+        turn["images"] = [map_b64]
+    node._history.append(turn)
     node._history.append({"role": "assistant", "content": str(choice)})
     if node._history_turns > 0:
         node._history = node._history[-2 * node._history_turns:]
+    user_turns = [m for m in node._history if m["role"] == "user"]
+    for m in user_turns[:-keep_imgs] if keep_imgs > 0 else user_turns:
+        if m.pop("images", None) is not None:
+            m["content"] = m["content"].replace("(map shown;", "(map and").replace(
+                "camera views omitted", "camera views omitted")
     record = {
         "t": time.time(), "seed": _spawn_seed(), "brain": _selected_brain(),
         "decision": node._decisions,
         "n_candidates": n, "choice": choice, "chosen_id": chosen_id,
         "fallback": fallback, "latency_s": round(latency, 3), "raw": raw[:200],
         "error": error[:200], "model": node._backend.model_label,
+        "prompt_tokens": getattr(node._backend, "last_prompt_tokens", None),
     }
     dump_n = int(os.getenv("VLM_CHOICE_DUMP_FIRST", "3"))
     if node._decisions <= dump_n:

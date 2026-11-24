@@ -19,9 +19,17 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       VLM_BACKEND: ${VLM_BACKEND:-local}
       VLM_OLLAMA_URL: ${VLM_OLLAMA_URL:-http://host.docker.internal:11434}
-      # gemma3:4b: 256 tokens/image, ~3.8 GB VRAM, fits next to Habitat on a 6 GB GPU.
-      # (qwen2.5vl:3b overflows a 4k context with map + 5 views.)
-      VLM_LOCAL_MODEL: ${VLM_LOCAL_MODEL:-gemma3:4b}
+      # qwen3-vl:4b-instruct (Oct 2025): ~2.4 GB weights + q8 KV, fits next to Habitat
+      # on a 6 GB GPU at 16k context. Older choice: gemma3:4b (4k context).
+      VLM_LOCAL_MODEL: ${VLM_LOCAL_MODEL:-qwen3-vl:4b-instruct}
+      VLM_LOCAL_NUM_CTX: ${VLM_LOCAL_NUM_CTX:-16384}
+      VLM_LOCAL_TEMPERATURE: ${VLM_LOCAL_TEMPERATURE:-0.3}
+      VLM_LOCAL_TOP_P: ${VLM_LOCAL_TOP_P:-0.8}
+      VLM_LOCAL_TOP_K: ${VLM_LOCAL_TOP_K:-20}
+      # Session memory (thesis: persistent chat): last N decisions as text, the
+      # last M of them with their map image.
+      VLM_CHOICE_HISTORY_TURNS: ${VLM_CHOICE_HISTORY_TURNS:-10}
+      VLM_CHOICE_HISTORY_IMAGES: ${VLM_CHOICE_HISTORY_IMAGES:-6}
       VLM_LOCAL_MAX_EDGE: ${VLM_LOCAL_MAX_EDGE:-512}
       VLM_LOCAL_TIMEOUT_S: ${VLM_LOCAL_TIMEOUT_S:-90}
       VLM_MAX_WORKERS: ${VLM_MAX_WORKERS:-2}

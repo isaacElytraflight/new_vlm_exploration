@@ -12,7 +12,10 @@
 #   an annotated top-down map + one camera view per frontier (Sec. 3.3 prompt);
 #   1 candidate -> go; 0 -> backtrack to nearest decision point, done when the
 #   DP list is empty; 0.15 m blacklist of failed/reached frontiers (Sec. 3.4).
-#   VLM: local Ollama (VLM_LOCAL_MODEL, default gemma3:4b) instead of Gemini 2.5 Pro.
+#   VLM: local Ollama instead of Gemini 2.5 Pro, chosen by container env
+#   (sim/docker/docker-compose.yml): VLM_LOCAL_MODEL (default qwen3-vl:4b-instruct),
+#   VLM_LOCAL_NUM_CTX 16384, session memory VLM_CHOICE_HISTORY_TURNS=10 /
+#   VLM_CHOICE_HISTORY_IMAGES=6 (last 6 decisions keep their map image).
 # Metric (Sec. 4.1): privileged 5 m / 90 deg FOV reveal; plus distance traveled.
 
 experiment_id: brains_aitha
