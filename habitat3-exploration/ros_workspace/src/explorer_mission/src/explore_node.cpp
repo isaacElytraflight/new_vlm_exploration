@@ -425,6 +425,11 @@ public:
         break;
       }
       if (!nav.ok) {
+        if (nav.mark_frontier_dead) {
+          ++frontiers_killed_;
+        } else {
+          ++frontiers_soft_skipped_;
+        }
         brain_->onNavFailed(decision.goal_id, nav.mark_frontier_dead);
         publishTree();
         continue;
@@ -1594,6 +1599,7 @@ private:
         prior_known, prior_plan_ok, new_goal_plan_ok, new_plan_code, new_plan_err,
         new_unreachable_definitive, start_clearance, start_ok);
       noteInaccessibleVerdict(goal_pos);
+      ++inaccessible_verdicts_;
       return NavAttemptResult{false, true, false};
     }
 
@@ -2126,6 +2132,9 @@ private:
         << "  \"recovery_success\": " << recovery_success_ << ",\n"
         << "  \"episode_steps\": " << episode_steps_ << ",\n"
         << "  \"episode_wall_s\": " << std::chrono::duration<double>(std::chrono::steady_clock::now() - episode_t0_).count() << ",\n"
+        << "  \"frontiers_killed\": " << frontiers_killed_ << ",\n"
+        << "  \"frontiers_soft_skipped\": " << frontiers_soft_skipped_ << ",\n"
+        << "  \"inaccessible_verdicts\": " << inaccessible_verdicts_ << ",\n"
         << "  \"gridmap_split\": " << (gridmap_split_ ? "true" : "false") << ",\n"
         << "  \"split_global_plans\": " << split_global_plans_ << ",\n"
         << "  \"split_waypoints_total\": " << split_waypoints_total_ << ",\n"
@@ -2172,6 +2181,9 @@ private:
   int recovery_success_{0};
   std::vector<std::pair<double, double>> traversed_xy_;
   bool gridmap_split_{false};
+  int frontiers_killed_{0};
+  int frontiers_soft_skipped_{0};
+  int inaccessible_verdicts_{0};
   std::chrono::steady_clock::time_point episode_t0_{std::chrono::steady_clock::now()};
   std::string local_grid_topic_{"/local_grid_map"};
   double split_global_radius_m_{-1.0};

@@ -25,7 +25,9 @@ bool extractBool(const std::string & body, const char * key, bool * out)
   if (pos == std::string::npos) {
     return false;
   }
-  const auto rest = body.substr(pos + token.size());
+  auto rest = body.substr(pos + token.size());
+  // Python json.dumps writes `"key": value` (space after the colon).
+  rest.erase(0, rest.find_first_not_of(" \t"));
   if (rest.compare(0, 4, "true") == 0) {
     *out = true;
     return true;

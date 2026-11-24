@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import shlex
 import subprocess
 import time
@@ -379,6 +380,7 @@ class ExperimentOrchestrator:
             else:
                 status = "error"
                 error_message = msg
+            self._chown_run_dir(spec)
             metrics_path.write_text(
                 json.dumps({"status": status, "error_message": error_message}, indent=2),
                 encoding="utf-8",
@@ -395,6 +397,7 @@ class ExperimentOrchestrator:
                 completed_prior=completed_prior,
             )
             self._stop_episode()
+            self._chown_run_dir(spec)
             self._pull_sidecar_artifacts(spec, artifact_dir)
             cleanup_run_media(
                 artifact_dir,
@@ -794,12 +797,28 @@ class ExperimentOrchestrator:
         if cat.returncode != 0:
             raise RuntimeError(f"metrics file missing: {container_out}")
         payload = json.loads(cat.stdout)
+        self._chown_run_dir(spec)
         host_output.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         # Also stash a short collector log under the package.
         collector_log = host_output.parent / "logs" / "collector.log"
         collector_log.parent.mkdir(parents=True, exist_ok=True)
         collector_log.write_text((stdout or "") + "\n" + (stderr or ""), encoding="utf-8")
         return payload
+
+    def _chown_run_dir(self, spec: RunSpec) -> None:
+        """Give the host user ownership of files the (root) container wrote.
+
+        Docker Desktop/WSL bind mounts ignore ownership; native Linux does not,
+        and the host orchestrator then cannot overwrite run_metrics.json or
+        write into logs/. No-op where os.getuid is unavailable (Windows).
+        """
+        if not hasattr(os, "getuid"):
+            return
+        run_dir = self._container_run_dir(spec)
+        self._docker(
+            f"chown -R {os.getuid()}:{os.getgid()} {shlex.quote(run_dir)} 2>/dev/null || true",
+            check=False,
+        )
 
     def _merge_episode_progress(
         self,
