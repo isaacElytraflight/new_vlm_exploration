@@ -3,8 +3,10 @@
     python3 experiments/brains_report.py NAME=campaign_parent_dir [NAME=dir ...] [--vlm-log path]
 
 Each parent dir holds seed<N>/<cell>/run_metrics.json (one run per seed).
-Runs with 0 episode steps (no frontier at the first scan) are degenerate and
-excluded from aggregates, as in tonight's gridmap reports.
+Runs with 0 episode steps are "degenerate" and excluded from most aggregates,
+as in tonight's gridmap reports. For greedy that means no frontier at the first
+scan; for the VLM brains it also means no frontier within 3 m of the spawn (a
+real failure mode of the thesis rule), so the last column keeps them in.
 """
 from __future__ import annotations
 
@@ -14,8 +16,12 @@ import sys
 from pathlib import Path
 
 
+ERRORS: dict[str, list[int]] = {}
+
+
 def load(parent: Path) -> dict[int, dict]:
     out: dict[int, dict] = {}
+    errs = ERRORS.setdefault(str(parent), [])
     for seed_dir in sorted(parent.glob("seed*")):
         try:
             seed = int(seed_dir.name[4:])
@@ -23,6 +29,9 @@ def load(parent: Path) -> dict[int, dict]:
             continue
         for mp in seed_dir.glob("*/run_metrics.json"):
             m = json.loads(mp.read_text())
+            if m.get("status") == "error" or m.get("final_coverage") is None:
+                errs.append(seed)  # harness/collector error, not a brain result
+                continue
             s = m.get("explore_summary") or {}
             bins_p = mp.parent / "metrics" / "revisit_bins.json"
             mean_rev = None
@@ -52,6 +61,7 @@ def agg(rows: list[dict]) -> dict:
     real = [r for r in rows if r["steps"] > 0]
     if not real:
         return {"n": 0, "deg": len(rows)}
+    cov_all = st.mean(r["cov"] for r in rows)
     covs = [r["cov"] for r in real]
     revs = [r["rev"] for r in real if r["rev"] is not None]
     return {
@@ -66,6 +76,7 @@ def agg(rows: list[dict]) -> dict:
         "false_unreach": st.mean(r["false_unreach"] for r in real),
         "rev": st.mean(revs) if revs else None,
         "success": sum(r["term"] == "success" for r in real),
+        "cov_all": cov_all,
     }
 
 
@@ -83,20 +94,22 @@ def main(argv: list[str]) -> None:
     seeds = sorted(set().union(*[set(v) for v in data.values()]))
     print("## Aggregates (0-step degenerate starts excluded)\n")
     print("| brain | runs | degenerate | mean cov | median | sd | reached ~90% | ended `success` | "
-          "mean distance m | cov per 100 m | mean wall s | mean stuck | mean false-unreachable | mean revisit count |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+          "mean distance m | cov per 100 m | mean wall s | mean stuck | mean false-unreachable | mean revisit count | "
+          "mean cov incl. degenerate |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for name, rows in data.items():
         a = agg(list(rows.values()))
         if a["n"] == 0:
-            print(f"| {name} | 0 | {a['deg']} |" + " – |" * 11)
+            print(f"| {name} | 0 | {a['deg']} |" + " – |" * 12)
             continue
         print(f"| {name} | {a['n']} | {a['deg']} | {a['cov_mean']:.3f} | {a['cov_med']:.3f} | "
               f"{a['cov_sd']:.3f} | {a['reach90']}/{a['n']} | {a['success']}/{a['n']} | {a['dist']:.1f} | "
               f"{a['cov_per_100m']:.3f} | {a['wall']:.0f} | {a['stuck']:.1f} | {a['false_unreach']:.1f} | "
-              f"{fmt(a['rev'], 2)} |")
-    # Paired comparison on seeds both brains ran non-degenerately.
-    if len(cells) == 2:
-        (na, da), (nb, db) = [(n, data[n]) for n, _ in cells]
+              f"{fmt(a['rev'], 2)} | {a['cov_all']:.3f} |")
+    # Paired comparison vs the first cell on seeds both ran non-degenerately.
+    na, da = cells[0][0], data[cells[0][0]]
+    for nb, _ in cells[1:]:
+        db = data[nb]
         common = [s for s in seeds if s in da and s in db and da[s]["steps"] > 0 and db[s]["steps"] > 0]
         if common:
             diffs = [db[s]["cov"] - da[s]["cov"] for s in common]
@@ -107,19 +120,27 @@ def main(argv: list[str]) -> None:
                   f"{st.mean(diffs):+.3f}, distance diff {st.mean(ddist):+.1f} m; "
                   f"{nb} better on {wins}, worse on {losses}, tied (±0.005) on {len(common) - wins - losses}.")
     if vlm_log and vlm_log.exists():
-        recs = [json.loads(l) for l in vlm_log.read_text().splitlines() if l.strip()]
-        if recs:
+        recs_all = [json.loads(l) for l in vlm_log.read_text().splitlines() if l.strip()]
+        brains = sorted({r.get("brain") or "vlm_frontier_choice" for r in recs_all})
+        for brain in brains:
+            recs = [r for r in recs_all if (r.get("brain") or "vlm_frontier_choice") == brain]
             lat = [r["latency_s"] for r in recs]
             fb = sum(bool(r.get("fallback")) for r in recs)
             per_seed: dict[str, int] = {}
             for r in recs:
                 per_seed[r.get("seed", "")] = per_seed.get(r.get("seed", ""), 0) + 1
             choice1 = sum(r.get("choice") == 1 for r in recs)
-            print(f"\n**VLM decisions:** {len(recs)} total over {len(per_seed)} seeds "
-                  f"(mean {len(recs) / max(1, len(per_seed)):.1f}/run); latency mean {st.mean(lat):.2f} s, "
-                  f"median {st.median(lat):.2f} s, max {max(lat):.1f} s; unparseable/failed -> nearest "
-                  f"fallback {fb} ({fb / len(recs):.0%}); picked the nearest frontier (label 1) "
-                  f"{choice1} ({choice1 / len(recs):.0%}). Model: {recs[-1].get('model')}.")
+            ncand = st.mean(r["n_candidates"] for r in recs)
+            print(f"\n**VLM decisions ({brain}):** {len(recs)} total over {len(per_seed)} seeds "
+                  f"(mean {len(recs) / max(1, len(per_seed)):.1f}/run, {ncand:.1f} candidates each); "
+                  f"latency mean {st.mean(lat):.2f} s, median {st.median(lat):.2f} s, max {max(lat):.1f} s; "
+                  f"unparseable/failed -> nearest fallback {fb} ({fb / len(recs):.0%}); picked the "
+                  f"nearest frontier (label 1) {choice1} ({choice1 / len(recs):.0%}). "
+                  f"Model: {recs[-1].get('model')}.")
+    for name, d in cells:
+        e = ERRORS.get(str(d)) or []
+        if e:
+            print(f"\n{name}: {len(e)} run(s) lost to harness/collector errors (excluded): seeds {sorted(e)}.")
     print("\n## Per seed\n")
     hdr = " | ".join(f"{n} cov / dist m / steps / end" for n, _ in cells)
     print(f"| seed | {hdr} |")

@@ -1167,10 +1167,13 @@ private:
 class VlmFrontierChoiceBrain final : public ExplorationBrain
 {
 public:
-  explicit VlmFrontierChoiceBrain(const ExplorationBrainConfig & config)
-  : config_(config) {}
+  explicit VlmFrontierChoiceBrain(const ExplorationBrainConfig & config, bool global_fallback = false)
+  : config_(config), global_fallback_(global_fallback) {}
 
-  std::string id() const override {return "vlm_frontier_choice";}
+  std::string id() const override
+  {
+    return global_fallback_ ? "vlm_frontier_choice_global" : "vlm_frontier_choice";
+  }
   bool wantsVlmScores() const override {return true;}
   bool usesFrontierTree() const override {return false;}
   bool wantsMapImage() const override {return true;}
@@ -1247,15 +1250,29 @@ public:
   {
     live_.clear();
     scores_.clear();
+    std::vector<FrontierCandidate> far;
     for (const auto & f : frontiers) {
       max_seen_id_ = std::max(max_seen_id_, f.id);
       if (poseNearAny(f.position, blacklist_, config_.choice_blacklist_radius_m)) {
         continue;
       }
       if (euclidean(f.position, robot_) > config_.choice_radius_m) {
+        far.push_back(f);
         continue;
       }
       live_.push_back(f);
+    }
+    if (global_fallback_ && live_.empty() && !far.empty()) {
+      // Completeness fallback (not in the thesis): once no decision point is
+      // left, the 5 closest frontiers anywhere become the candidates.
+      eraseDpNear(robot_, config_.choice_dp_merge_radius_m);
+      if (arrived_dp_) {
+        eraseDpNear(*arrived_dp_, 1e-3f);
+      }
+      if (dps_.empty()) {
+        live_ = far;
+        global_mode_ = true;
+      }
     }
     std::sort(live_.begin(), live_.end(), [&](const auto & a, const auto & b) {
       return euclidean(a.position, robot_) < euclidean(b.position, robot_);
@@ -1322,8 +1339,10 @@ public:
     dp_goal_active_ = false;
     const std::optional<cv::Point2f> arrived_dp = arrived_dp_;
     arrived_dp_.reset();
+    const bool global_mode = global_mode_;
+    global_mode_ = false;
     if (live_.size() > 1) {
-      bool known = false;
+      bool known = global_mode;  // no DP for far-away global-fallback candidates
       for (const auto & p : dps_) {
         if (euclidean(p, robot_) <= config_.choice_dp_merge_radius_m) {
           known = true;
@@ -1354,7 +1373,8 @@ public:
       d.action = BrainAction::kNavigateTo;
       d.goal_id = best->id;
       d.goal = best->position;
-      d.detail = std::string("vlm choice dp=") + std::to_string(dps_.size()) +
+      d.detail = std::string(global_mode ? "vlm choice (global fallback) dp=" : "vlm choice dp=") +
+        std::to_string(dps_.size()) +
         (best_score >= 0 ? "" : " (fallback nearest)");
       return d;
     }
@@ -1425,6 +1445,8 @@ private:
   bool dp_goal_active_{false};
   std::optional<cv::Point2f> dp_goal_;
   std::optional<cv::Point2f> arrived_dp_;
+  bool global_fallback_{false};
+  bool global_mode_{false};
 };
 
 }  // namespace
@@ -1447,6 +1469,9 @@ std::unique_ptr<ExplorationBrain> createExplorationBrain(
   }
   if (brain_id == "vlm_frontier_choice" || brain_id == "aitha_vlm") {
     return std::make_unique<VlmFrontierChoiceBrain>(config);
+  }
+  if (brain_id == "vlm_frontier_choice_global") {
+    return std::make_unique<VlmFrontierChoiceBrain>(config, /*global_fallback=*/true);
   }
   throw std::invalid_argument("Unknown exploration brain id: " + brain_id);
 }

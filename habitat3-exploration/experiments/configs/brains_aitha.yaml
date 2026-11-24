@@ -34,6 +34,15 @@ algorithms:
     gt_navmesh_check: true
     min_contour_pixels: 20
 
+  # Same as vlm_aitha, plus one deviation: when no nearby frontier and no
+  # decision point is left, the 5 closest frontiers anywhere become the VLM's
+  # candidates instead of ending the run (added after seeds 0-2 of vlm_aitha
+  # ended at 0.38-0.65 coverage with frontiers left beyond 3 m).
+  - id: vlm_aitha_global
+    brain: vlm_frontier_choice_global
+    gt_navmesh_check: true
+    min_contour_pixels: 20
+
 scenes:
   - JmbYfDe2QKZ
 

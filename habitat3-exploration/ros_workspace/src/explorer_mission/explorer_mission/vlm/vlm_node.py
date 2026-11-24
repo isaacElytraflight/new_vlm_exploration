@@ -206,6 +206,14 @@ def _spawn_seed() -> str:
         return ""
 
 
+def _selected_brain() -> str:
+    try:
+        with open("/data/selected_brain.id", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
 def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
     """One VLM choice per decision point (Aitha 2025, Sec. 3.3)."""
     ids = [int(f) for f in goal.frontier_ids]
@@ -247,7 +255,8 @@ def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
     if node._history_turns > 0:
         node._history = node._history[-2 * node._history_turns:]
     record = {
-        "t": time.time(), "seed": _spawn_seed(), "decision": node._decisions,
+        "t": time.time(), "seed": _spawn_seed(), "brain": _selected_brain(),
+        "decision": node._decisions,
         "n_candidates": n, "choice": choice, "chosen_id": chosen_id,
         "fallback": fallback, "latency_s": round(latency, 3), "raw": raw[:200],
         "error": error[:200], "model": node._backend.model_label,
