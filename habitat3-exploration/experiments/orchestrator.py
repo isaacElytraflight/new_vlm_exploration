@@ -29,6 +29,11 @@ from experiments.progress import ProgressWriter
 from experiments.state import ExperimentState, config_fingerprint
 
 
+# Host env vars forwarded into each episode's .env (container paths), so a
+# campaign can send VLM decision logs / prompt dumps to its own files.
+EPISODE_ENV_PASSTHROUGH = ("VLM_CHOICE_LOG", "VLM_CHOICE_DUMP_DIR", "VLM_CHOICE_DUMP_FIRST")
+
+
 def build_tmux_episode_start_cmd(env_file: str) -> str:
     """Shell snippet to (re)create the habitat tmux session running start_sim.sh.
 
@@ -628,7 +633,12 @@ class ExperimentOrchestrator:
                 f"{shlex.quote(f'HABITAT_EVAL_FOV_DEG={float(spec.eval_config.fov_deg)}')} "
                 f"{shlex.quote(f'HABITAT_EVAL_RADIUS_M={float(spec.eval_config.reveal_radius_m)}')} "
                 f"{shlex.quote(f'EXPLORER_BRAIN_ID={brain_id}')} "
-                f"> {shlex.quote(env_file)}"
+                + "".join(
+                    f"{shlex.quote(f'{k}={os.environ[k]}')} "
+                    for k in EPISODE_ENV_PASSTHROUGH
+                    if os.environ.get(k)
+                )
+                + f"> {shlex.quote(env_file)}"
             )
         )
         self._episode_env_file = env_file

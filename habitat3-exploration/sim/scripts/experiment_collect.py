@@ -195,10 +195,17 @@ class ExperimentCollector(Node):
 
         spawn = _read_spawn_record()
         summary_path = Path("/tmp/antistuck_summary.json")
-        try:
-            summary_text = summary_path.read_text(encoding="utf-8")
-        except OSError:
-            summary_text = ""
+        summary_text = ""
+        # explore_node writes the summary right before publishing the terminal
+        # status; allow a short grace period in case we got here first.
+        for _attempt in range(10):
+            try:
+                summary_text = summary_path.read_text(encoding="utf-8")
+            except OSError:
+                summary_text = ""
+            if summary_text.strip():
+                break
+            time.sleep(0.3)
         # Local import: collector runs from sim/scripts, experiments is on the repo path
         # only when the host orchestrator launches it inside the container with PYTHONPATH.
         try:

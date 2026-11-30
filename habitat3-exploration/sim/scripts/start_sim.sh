@@ -46,6 +46,8 @@ fi
 pkill -f "feh.*habitat_live" 2>/dev/null || true
 # engine/viewer already cleared by cleanup_episode.sh
 rm -f /tmp/habitat_engine.sock 2>/dev/null || true
+# Per-episode explore_node summary; never let the collector read the last run's.
+rm -f /tmp/antistuck_summary.json /tmp/antistuck_summary.json.tmp 2>/dev/null || true
 sleep 0.2
 
 # Run conda-based processes in isolated subshells so conda env (PATH, LD_LIBRARY_PATH,
