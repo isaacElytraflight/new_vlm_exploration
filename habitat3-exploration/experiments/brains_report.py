@@ -3,10 +3,10 @@
     python3 experiments/brains_report.py NAME=campaign_parent_dir [NAME=dir ...] [--vlm-log path]
 
 Each parent dir holds seed<N>/<cell>/run_metrics.json (one run per seed).
-Runs with 0 episode steps are "degenerate" and excluded from most aggregates,
-as in tonight's gridmap reports. For greedy that means no frontier at the first
-scan; for the VLM brains it also means no frontier within 3 m of the spawn (a
-real failure mode of the thesis rule), so the last column keeps them in.
+Runs that never moved (distance_m <= 0) are "degenerate" and excluded from most
+aggregates. Do not use missing episode_steps as a proxy: explore_summary is
+sometimes empty on otherwise complete runs, which would mis-label them as
+0-step starts. The last column still reports mean coverage including degenerates.
 """
 from __future__ import annotations
 
@@ -39,12 +39,13 @@ def load(parent: Path) -> dict[int, dict]:
                 bins = {int(k): int(v) for k, v in json.loads(bins_p.read_text()).items()}
                 tot = sum(bins.values())
                 mean_rev = sum(k * v for k, v in bins.items()) / tot if tot else None
+            steps = s.get("episode_steps")
             out[seed] = {
                 "cov": float(m.get("final_coverage") or 0.0),
                 "dist": float(m.get("distance_m") or 0.0),
-                "steps": int(s.get("episode_steps") or 0),
+                "steps": int(steps) if steps not in (None, "") else None,
                 "wall": float(m.get("duration_s") or 0.0),
-                "stuck": int(s.get("stuck_events") or 0),
+                "stuck": int(m.get("stuck_events") or s.get("stuck_events") or 0),
                 "killed": int(s.get("frontiers_killed") or 0),
                 "false_unreach": int(m.get("false_unreachable_count") or 0),
                 "term": str(m.get("termination_reason") or m.get("status") or ""),
@@ -58,7 +59,7 @@ def fmt(v, nd=3):
 
 
 def agg(rows: list[dict]) -> dict:
-    real = [r for r in rows if r["steps"] > 0]
+    real = [r for r in rows if r["dist"] > 0]
     if not real:
         return {"n": 0, "deg": len(rows)}
     cov_all = st.mean(r["cov"] for r in rows)
@@ -92,7 +93,7 @@ def main(argv: list[str]) -> None:
         cells.append((name, Path(d)))
     data = {name: load(d) for name, d in cells}
     seeds = sorted(set().union(*[set(v) for v in data.values()]))
-    print("## Aggregates (0-step degenerate starts excluded)\n")
+    print("## Aggregates (0-distance degenerate starts excluded)\n")
     print("| brain | runs | degenerate | mean cov | median | sd | reached ~90% | ended `success` | "
           "mean distance m | cov per 100 m | mean wall s | mean stuck | mean false-unreachable | mean revisit count | "
           "mean cov incl. degenerate |")
@@ -106,11 +107,19 @@ def main(argv: list[str]) -> None:
               f"{a['cov_sd']:.3f} | {a['reach90']}/{a['n']} | {a['success']}/{a['n']} | {a['dist']:.1f} | "
               f"{a['cov_per_100m']:.3f} | {a['wall']:.0f} | {a['stuck']:.1f} | {a['false_unreach']:.1f} | "
               f"{fmt(a['rev'], 2)} | {a['cov_all']:.3f} |")
+    missing = []
+    for name, rows in data.items():
+        miss = sorted(s for s, r in rows.items() if r["dist"] > 0 and r["steps"] is None)
+        if miss:
+            missing.append(f"{name} seeds {miss}")
+    if missing:
+        print("\nNote: episode_steps was missing from explore_summary on some complete runs "
+              f"(shown as – in the table; not treated as degenerate): {'; '.join(missing)}.")
     # Paired comparison vs the first cell on seeds both ran non-degenerately.
     na, da = cells[0][0], data[cells[0][0]]
     for nb, _ in cells[1:]:
         db = data[nb]
-        common = [s for s in seeds if s in da and s in db and da[s]["steps"] > 0 and db[s]["steps"] > 0]
+        common = [s for s in seeds if s in da and s in db and da[s]["dist"] > 0 and db[s]["dist"] > 0]
         if common:
             diffs = [db[s]["cov"] - da[s]["cov"] for s in common]
             ddist = [db[s]["dist"] - da[s]["dist"] for s in common]
@@ -149,9 +158,12 @@ def main(argv: list[str]) -> None:
         parts = []
         for n, _ in cells:
             r = data[n].get(s)
-            parts.append("–" if r is None else
-                         f"{r['cov']:.3f} / {r['dist']:.0f} / {r['steps']} / {r['term']}"
-                         + (" (degenerate)" if r["steps"] == 0 else ""))
+            if r is None:
+                parts.append("–")
+            else:
+                steps = "–" if r["steps"] is None else str(r["steps"])
+                label = " (degenerate)" if r["dist"] <= 0 else ""
+                parts.append(f"{r['cov']:.3f} / {r['dist']:.0f} / {steps} / {r['term']}{label}")
         print(f"| {s} | " + " | ".join(parts) + " |")
 
 
