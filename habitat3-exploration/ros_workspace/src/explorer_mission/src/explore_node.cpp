@@ -743,10 +743,14 @@ private:
     status.exploration_complete = complete;
     status.detail = detail;
     status.termination_reason = termination_reason;
-    status_pub_->publish(status);
+    // Write the summary BEFORE publishing the terminal status: the collector
+    // reads /tmp/antistuck_summary.json as soon as it sees exploration_complete,
+    // and writing after publish raced it (explore_summary was empty on 19/50
+    // qwen3-vl runs, Nov 24).
     if (complete) {
       writeAntistuckSummary(termination_reason);
     }
+    status_pub_->publish(status);
 
     if (publish_debug_topics_ && debug_events_pub_) {
       diagnostic_msgs::msg::DiagnosticArray arr;
@@ -1047,12 +1051,21 @@ private:
     }
     for (size_t i = 0; i < frontiers.size(); ++i) {
       const cv::Point c = px(frontiers[i]);
-      cv::circle(big, c, 9, cv::Scalar(200, 0, 200), cv::FILLED);
+      // Exactly one label per frontier (Aitha 2025 style): a numbered purple
+      // marker at the frontier centroid. Earlier versions also drew a second,
+      // offset purple copy of the number next to the marker, so every frontier
+      // showed two numbers (ambiguous when frontiers are close together).
       const std::string label = std::to_string(i + 1);
-      cv::putText(big, label, c + cv::Point(-6, 6), cv::FONT_HERSHEY_SIMPLEX, 0.6,
-        cv::Scalar(255, 255, 255), 2);
-      cv::putText(big, label, c + cv::Point(10, -10), cv::FONT_HERSHEY_SIMPLEX, 0.8,
-        cv::Scalar(200, 0, 200), 2);
+      const int font = cv::FONT_HERSHEY_SIMPLEX;
+      const double fs = 0.6;
+      const int th = 2;
+      int base = 0;
+      const cv::Size ts = cv::getTextSize(label, font, fs, th, &base);
+      const int r = std::max(12, ts.width / 2 + 6);
+      cv::circle(big, c, r + 2, cv::Scalar(255, 255, 255), cv::FILLED, cv::LINE_AA);
+      cv::circle(big, c, r, cv::Scalar(200, 0, 200), cv::FILLED, cv::LINE_AA);
+      cv::putText(big, label, c + cv::Point(-ts.width / 2, ts.height / 2), font, fs,
+        cv::Scalar(255, 255, 255), th, cv::LINE_AA);
     }
     const cv::Point rc = px(current_pos_);
     const double yaw = current_yaw_deg_ * M_PI / 180.0;
@@ -2267,7 +2280,11 @@ private:
 
   void writeAntistuckSummary(const std::string & reason) const
   {
-    std::ofstream out("/tmp/antistuck_summary.json");
+    // Write to a temp file and rename so a concurrent reader never sees a
+    // partial JSON document.
+    const std::string tmp_path = "/tmp/antistuck_summary.json.tmp";
+    {
+    std::ofstream out(tmp_path);
     if (!out) {
       return;
     }
@@ -2292,6 +2309,8 @@ private:
         << "  \"split_recovery_success\": " << split_recovery_success_ << ",\n"
         << "  \"termination_reason\": \"" << reason << "\"\n"
         << "}\n";
+    }
+    std::rename(tmp_path.c_str(), "/tmp/antistuck_summary.json");
   }
 
   int counter_{0};
