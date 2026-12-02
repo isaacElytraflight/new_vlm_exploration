@@ -162,10 +162,17 @@ Copy `sim/.env.example` to `sim/.env` for local overrides (loaded only when
 connecting in sim mode). VLM frontier selection defaults to **local Ollama** on
 the host (`VLM_BACKEND=local`, model `qwen2.5vl:3b`). Install
 [Ollama](https://ollama.com), run `ollama pull qwen2.5vl:3b`, then start an
-episode. Optional cloud fallback: set `VLM_BACKEND=gemini` and `GEMINI_API_KEY`
-in `sim/.env` (see `sim/.env.example`); values are injected into the container
-via docker-compose `env_file`. Tune local latency with `VLM_LOCAL_MAX_EDGE` or
+episode. Tune local latency with `VLM_LOCAL_MAX_EDGE` or
 run `python sim/scripts/benchmark_vlm.py` on the host (requires Ollama + Pillow).
+
+Gemini 4 frontier choice uses the same prompt, images, history, and parsing as
+the local model. Set `VLM_BACKEND=gemini` (model `VLM_GEMINI_MODEL`, default
+`gemini-4-hydrogen`; thinking `VLM_GEMINI_THINKING_LEVEL`, default `LOW`; also
+`VLM_GEMINI_MAX_OUTPUT_TOKENS`, `VLM_GEMINI_TIMEOUT_S`, `VLM_GEMINI_MAX_TRIES`,
+`VLM_GEMINI_STRUCTURED`). Put `GEMINI_API_KEY` in `~/.config/gemini.env` on the
+host, not in the repo. `~/glg_logs/run_until50_gemini.sh` sources that file and
+the orchestrator passes the variable into the episode by name. The legacy REST
+client remains available as `VLM_BACKEND=gemini_rest`.
 
 ## Notes
 

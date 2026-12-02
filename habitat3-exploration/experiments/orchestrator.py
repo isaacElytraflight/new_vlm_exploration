@@ -31,7 +31,49 @@ from experiments.state import ExperimentState, config_fingerprint
 
 # Host env vars forwarded into each episode's .env (container paths), so a
 # campaign can send VLM decision logs / prompt dumps to its own files.
-EPISODE_ENV_PASSTHROUGH = ("VLM_CHOICE_LOG", "VLM_CHOICE_DUMP_DIR", "VLM_CHOICE_DUMP_FIRST")
+# GEMINI_API_KEY is intentionally absent: it is passed on `docker exec -e`
+# and must never be written into the per-run .env.
+EPISODE_ENV_PASSTHROUGH = (
+    "VLM_CHOICE_LOG",
+    "VLM_CHOICE_DUMP_DIR",
+    "VLM_CHOICE_DUMP_FIRST",
+    "VLM_BACKEND",
+    "VLM_GEMINI_MODEL",
+    "VLM_GEMINI_THINKING_LEVEL",
+    "VLM_GEMINI_MAX_OUTPUT_TOKENS",
+    "VLM_GEMINI_TIMEOUT_S",
+    "VLM_GEMINI_MAX_TRIES",
+    "VLM_GEMINI_STRUCTURED",
+)
+
+
+def gemini_key_passthrough() -> bool:
+    """True when this process should hand GEMINI_API_KEY to the episode.
+
+    The value stays in the environment. Callers put only the variable name
+    on the docker command line (`-e GEMINI_API_KEY`).
+    """
+    backend = os.environ.get("VLM_BACKEND", "").strip().lower()
+    return backend == "gemini" and bool(os.environ.get("GEMINI_API_KEY", "").strip())
+
+
+def docker_exec_argv(container: str, script: str) -> list[str]:
+    """`docker exec` argv. The API key, when forwarded, is a name with no value."""
+    cmd = ["docker", "exec"]
+    if gemini_key_passthrough():
+        cmd.extend(["-e", "GEMINI_API_KEY"])
+    cmd.extend([container, "bash", "-lc", script])
+    return cmd
+
+
+def episode_env_lines() -> list[str]:
+    """Non-secret host env lines written into the per-run episode .env."""
+    lines: list[str] = []
+    for key in EPISODE_ENV_PASSTHROUGH:
+        value = os.environ.get(key)
+        if value:
+            lines.append(f"{key}={value}")
+    return lines
 
 
 def build_tmux_episode_start_cmd(env_file: str) -> str:
@@ -40,9 +82,17 @@ def build_tmux_episode_start_cmd(env_file: str) -> str:
     Killing the last tmux session can tear down the server; without start-server
     + a short settle, `new-session` races and fails with
     "server exited unexpectedly".
+
+    When GEMINI_API_KEY is being forwarded, the tmux server itself is recreated
+    first. A server left over from an earlier episode does not inherit the
+    variable, and new sessions copy the server environment, not the client's.
     """
+    reset = ""
+    if gemini_key_passthrough():
+        reset = "tmux kill-server 2>/dev/null || true; sleep 0.5; "
     return (
-        "tmux kill-session -t habitat 2>/dev/null || true; "
+        reset
+        + "tmux kill-session -t habitat 2>/dev/null || true; "
         "sleep 0.5; "
         "tmux start-server; "
         "tmux new-session -d -s habitat "
@@ -598,14 +648,7 @@ class ExperimentOrchestrator:
             )
 
     def _docker(self, script: str, *, check: bool = True) -> subprocess.CompletedProcess[str]:
-        cmd = [
-            "docker",
-            "exec",
-            self.config.container_name,
-            "bash",
-            "-lc",
-            script,
-        ]
+        cmd = docker_exec_argv(self.config.container_name, script)
         return subprocess.run(cmd, capture_output=True, text=True, check=check)
 
     def _prepare_scene(self, spec: RunSpec) -> None:
@@ -633,11 +676,7 @@ class ExperimentOrchestrator:
                 f"{shlex.quote(f'HABITAT_EVAL_FOV_DEG={float(spec.eval_config.fov_deg)}')} "
                 f"{shlex.quote(f'HABITAT_EVAL_RADIUS_M={float(spec.eval_config.reveal_radius_m)}')} "
                 f"{shlex.quote(f'EXPLORER_BRAIN_ID={brain_id}')} "
-                + "".join(
-                    f"{shlex.quote(f'{k}={os.environ[k]}')} "
-                    for k in EPISODE_ENV_PASSTHROUGH
-                    if os.environ.get(k)
-                )
+                + "".join(f"{shlex.quote(line)} " for line in episode_env_lines())
                 + f"> {shlex.quote(env_file)}"
             )
         )

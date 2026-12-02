@@ -6,6 +6,16 @@ Add a new dated section at the top when you work on this repo.
 
 ---
 
+## 2026-12-01 — Gemini 4 Hydrogen backend for `vlm_frontier_choice_norad`
+
+**Branch:** `feature/global-local-gridmap` (left uncommitted).
+
+**What changed:** `VLM_BACKEND=gemini` now uses the `google-genai` SDK (`GeminiGenaiBackend`, model default `gemini-4-hydrogen`, thinking level `LOW`). Prompt, images, history, and `parse_choice` stay on the qwen path. The SDK's own 5-attempt HTTP retry is turned off (`HttpRetryOptions(attempts=1)`) so the backend's 4-try backoff is the only retry. `GEMINI_API_KEY` is forwarded with `docker exec -e GEMINI_API_KEY` (name only) and is not written into the per-run `.env`. When that forward is active, the episode start recreates the tmux server so the new session inherits the variable. Driver: `~/glg_logs/run_until50_gemini.sh` plus `until50_gemini_status.py`. The key file was not read. The until-50 batch and the sanity run were not started.
+
+**Verified:** mission pytest 142 passed in the container; experiments pytest 133 passed, 2 skipped. `colcon build --symlink-install` linked `gemini_genai.py`. A fake key (`FAKE_TEST`) showed up by name in the `vlm_node` process environment after the tmux restart, and the value matched the fake key without being printed. `get_backend().validate()` succeeded with that fake key and made no API call.
+
+---
+
 ## 2026-11-23 — Split + optimistic global retry is canon
 
 50 seeds on `JmbYfDe2QKZ` (greedy_nearest): 40/48 non-degenerate runs reached ~90%, 8 real failures (3 wedges, 5 false frontier kills). Good enough to move on; `gridmap_split` + `split_optimistic_global` are now the defaults everywhere (profiles, `/explore`, mapper local grid). Legacy modes via `gridmap_split: false` / `split_optimistic_global: false`. Next: compare brains (Aarush thesis protocol, local Ollama VLM).

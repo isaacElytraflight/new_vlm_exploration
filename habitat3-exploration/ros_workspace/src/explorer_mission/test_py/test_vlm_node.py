@@ -13,6 +13,7 @@ from sensor_msgs.msg import CompressedImage
 
 from explorer_mission.vlm.backends import get_backend
 from explorer_mission.vlm.backends.gemini import GeminiBackend
+from explorer_mission.vlm.backends.gemini_genai import GeminiGenaiBackend
 from explorer_mission.vlm.backends.ollama import OllamaBackend, OllamaBackendError
 from explorer_mission.vlm.gemini_auth import GeminiApiKeyError, validate_gemini_api_key
 from explorer_mission.vlm.parsing import (
@@ -94,8 +95,17 @@ def test_get_backend_defaults_to_local(monkeypatch):
 
 def test_get_backend_gemini(monkeypatch):
     monkeypatch.setenv("VLM_BACKEND", "gemini")
+    monkeypatch.delenv("VLM_GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("VLM_GEMINI_THINKING_LEVEL", raising=False)
     backend = get_backend()
-    assert isinstance(backend, GeminiBackend)
+    assert isinstance(backend, GeminiGenaiBackend)
+    assert backend.model_label == "gemini-4-hydrogen"
+    assert backend.thinking_level == "LOW"
+
+
+def test_get_backend_gemini_rest_legacy(monkeypatch):
+    monkeypatch.setenv("VLM_BACKEND", "gemini_rest")
+    assert isinstance(get_backend(), GeminiBackend)
 
 
 def test_get_backend_unknown_negative(monkeypatch):

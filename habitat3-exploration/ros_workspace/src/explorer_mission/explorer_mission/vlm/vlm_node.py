@@ -7,7 +7,16 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 import re
+import sys
 import time
+
+# google-genai needs newer typing_extensions/pydantic than the ROS system python
+# ships; they live in an isolated dir that is put first on sys.path only when the
+# Gemini backend is selected, before anything imports typing_extensions.
+if os.getenv("VLM_BACKEND", "").strip().lower() == "gemini":
+    _libs = os.getenv("VLM_GENAI_LIBS", "/opt/vlm_genai_libs")
+    if os.path.isdir(_libs) and _libs not in sys.path:
+        sys.path.insert(0, _libs)
 
 import rclpy
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
@@ -17,6 +26,7 @@ from explorer_msgs.action import RateFrontierOpenness
 from explorer_msgs.msg import FrontierOpennessScores
 
 from explorer_mission.vlm.backends import get_backend
+from explorer_mission.vlm.backends.gemini_genai import GeminiBackendError
 from explorer_mission.vlm.backends.ollama import OllamaBackendError
 from explorer_mission.vlm.gemini_auth import GeminiApiKeyError
 from explorer_mission.vlm.parsing import compressed_to_base64_jpeg, parse_openness_result
@@ -214,6 +224,14 @@ def _selected_brain() -> str:
         return ""
 
 
+def _redact_api_key(text: str) -> str:
+    """Drop GEMINI_API_KEY from anything that might be logged. Never log the key."""
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if key and text:
+        return text.replace(key, "<redacted>")
+    return text
+
+
 def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
     """One VLM choice per decision point (Aitha 2025, Sec. 3.3)."""
     ids = [int(f) for f in goal.frontier_ids]
@@ -227,6 +245,7 @@ def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
     error = ""
     choice = None
     query_chat = getattr(node._backend, "query_chat", None)
+    getattr(node._backend, "reset_usage", lambda: None)()
     map_b64 = ""
     try:
         if query_chat is not None:
@@ -243,7 +262,8 @@ def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
             )
         choice = parse_choice(raw, n)
     except Exception as exc:  # noqa: BLE001
-        error = str(exc)
+        error = _redact_api_key(str(exc))
+    raw = _redact_api_key(raw)
     latency = time.perf_counter() - started
     fallback = choice is None
     if fallback:
@@ -278,6 +298,18 @@ def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
         "error": error[:200], "model": node._backend.model_label,
         "prompt_tokens": getattr(node._backend, "last_prompt_tokens", None),
     }
+    usage = getattr(node._backend, "last_usage", None)
+    if usage is not None or hasattr(node._backend, "last_retries"):
+        # Cloud backends: token counts from usage metadata (thinking tokens bill as
+        # output) and how many retries the call needed.
+        usage = usage or {}
+        record.update({
+            "backend": node._backend.name,
+            "input_tokens": usage.get("input_tokens", 0),
+            "output_tokens": usage.get("output_tokens", 0),
+            "thinking_tokens": usage.get("thinking_tokens", 0),
+            "retries": getattr(node._backend, "last_retries", 0),
+        })
     dump_n = int(os.getenv("VLM_CHOICE_DUMP_FIRST", "3"))
     if node._decisions <= dump_n:
         try:
@@ -326,7 +358,7 @@ def main(args=None) -> None:
     logger = rclpy.logging.get_logger("vlm_server")
     try:
         node = VlmNode()
-    except (GeminiApiKeyError, OllamaBackendError, ValueError) as exc:
+    except (GeminiApiKeyError, GeminiBackendError, OllamaBackendError, ValueError) as exc:
         logger.fatal(str(exc))
         rclpy.shutdown()
         raise SystemExit(1) from exc
