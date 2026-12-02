@@ -60,13 +60,13 @@ def _experiment_imports() -> Dict[str, Any]:
     try:
         from experiments.antistuck import antistuck_csv_row, load_antistuck_summary, render_antistuck_csv
         from experiments.collector_timing import collector_lag_s, coverage_samples_distance_m
-        from experiments.final_label import final_label
+        from experiments.final_label import label_collected_run
         from experiments.plateau import PlateauTracker
     except ImportError:
         sys.path.insert(0, "/workspace")
         from experiments.antistuck import antistuck_csv_row, load_antistuck_summary, render_antistuck_csv
         from experiments.collector_timing import collector_lag_s, coverage_samples_distance_m
-        from experiments.final_label import final_label
+        from experiments.final_label import label_collected_run
         from experiments.plateau import PlateauTracker
     _EXPERIMENT_IMPORTS = {
         "antistuck_csv_row": antistuck_csv_row,
@@ -74,7 +74,7 @@ def _experiment_imports() -> Dict[str, Any]:
         "render_antistuck_csv": render_antistuck_csv,
         "collector_lag_s": collector_lag_s,
         "coverage_samples_distance_m": coverage_samples_distance_m,
-        "final_label": final_label,
+        "label_collected_run": label_collected_run,
         "PlateauTracker": PlateauTracker,
     }
     return _EXPERIMENT_IMPORTS
@@ -271,36 +271,19 @@ class ExperimentCollector(Node):
         node_reason = str(self._termination_reason or "")
         if summary.get("termination_reason"):
             node_reason = str(summary["termination_reason"]) or node_reason
-        if not node_reason:
-            if self._stop_cause == "coverage_plateau":
-                node_reason = ""
-            elif status == "timeout":
-                node_reason = "timeout"
-            elif status != "completed":
-                node_reason = "unknown"
-            else:
-                # Older explore builds complete without a reason. That was success.
-                node_reason = "success"
         raw_status = status
-        status, reason = tools["final_label"](
+        # Plateau passes raw status (completed, unless coverage stats already
+        # failed and flipped it to error) and node_reason coverage_plateau_stop.
+        # final_label is the only promotion to success. stop_cause stays
+        # coverage_plateau.
+        status, reason, node_reason, timed_out = tools["label_collected_run"](
             node_reason,
             raw_status,
             float(final_cov),
             float(self._distance_m),
             float(self._success_coverage),
+            stop_cause=self._stop_cause,
         )
-        timed_out = raw_status == "timeout" and status == "completed"
-        # Snapshot plateau is success even if the privileged ratio sits a hair under
-        # the bar. A coverage-stats failure has already turned this into an error;
-        # that status stays an error.
-        if (
-            self._stop_cause == "coverage_plateau"
-            and status != "error"
-            and float(self._distance_m) > 0.0
-        ):
-            status = "completed"
-            reason = "success"
-            timed_out = False
         csv_row = tools["antistuck_csv_row"](
             summary,
             final_coverage=float(final_cov),

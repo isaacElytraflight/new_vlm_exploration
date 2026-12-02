@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from experiments.final_label import final_label
+from experiments.final_label import final_label, label_collected_run
 
 
 def test_harness_positive_control():
@@ -67,3 +67,82 @@ def test_interrupted_status_untouched_negative():
 def test_custom_bar_negative():
     status, reason = final_label("stuck", "completed", 0.85, 5.0, success_coverage=0.90)
     assert (status, reason) == ("completed", "stuck")
+
+
+def test_plateau_stop_above_bar_is_success_positive():
+    status, reason, node_reason, timed_out = label_collected_run(
+        "stuck",
+        "completed",
+        0.9007,
+        40.0,
+        0.80,
+        stop_cause="coverage_plateau",
+    )
+    assert (status, reason) == final_label(
+        "coverage_plateau_stop", "completed", 0.9007, 40.0, 0.80
+    )
+    assert (status, reason, node_reason, timed_out) == (
+        "completed",
+        "success",
+        "coverage_plateau_stop",
+        False,
+    )
+
+
+def test_plateau_stop_under_bar_is_not_success_negative():
+    status, reason, node_reason, timed_out = label_collected_run(
+        "success",
+        "completed",
+        0.50,
+        30.0,
+        0.80,
+        stop_cause="coverage_plateau",
+    )
+    assert (status, reason) == final_label(
+        "coverage_plateau_stop", "completed", 0.50, 30.0, 0.80
+    )
+    assert reason != "success"
+    assert (status, reason, node_reason, timed_out) == (
+        "completed",
+        "coverage_plateau_stop",
+        "coverage_plateau_stop",
+        False,
+    )
+
+
+def test_plateau_stop_distance_zero_is_not_success_negative():
+    status, reason, node_reason, _timed_out = label_collected_run(
+        "",
+        "completed",
+        0.95,
+        0.0,
+        stop_cause="coverage_plateau",
+    )
+    assert (status, reason) == ("completed", "coverage_plateau_stop")
+    assert node_reason == "coverage_plateau_stop"
+
+
+def test_plateau_stop_error_status_untouched_negative():
+    status, reason, node_reason, timed_out = label_collected_run(
+        "stuck",
+        "error",
+        0.99,
+        30.0,
+        stop_cause="coverage_plateau",
+    )
+    assert (status, reason, node_reason, timed_out) == (
+        "error",
+        "coverage_plateau_stop",
+        "coverage_plateau_stop",
+        False,
+    )
+
+
+def test_empty_completed_reason_is_success_positive():
+    status, reason, node_reason, timed_out = label_collected_run("", "completed", 0.50, 1.0)
+    assert (status, reason, node_reason, timed_out) == ("completed", "success", "success", False)
+
+
+def test_empty_timeout_under_bar_stays_timeout_negative():
+    status, reason, node_reason, timed_out = label_collected_run("", "timeout", 0.20, 1.0)
+    assert (status, reason, node_reason, timed_out) == ("timeout", "timeout", "timeout", False)

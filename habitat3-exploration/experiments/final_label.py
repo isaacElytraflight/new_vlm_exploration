@@ -37,3 +37,42 @@ def final_label(
     if cov >= bar and dist > 0.0:
         return "completed", "success"
     return state, reason
+
+
+def label_collected_run(
+    node_reason: str,
+    status: str,
+    final_coverage: float,
+    distance_m: float,
+    success_coverage: float = 0.80,
+    *,
+    stop_cause: str | None = None,
+) -> tuple[str, str, str, bool]:
+    """Return ``(status, termination_reason, node_termination_reason, timed_out)``.
+
+    A coverage-plateau stop is handed to ``final_label`` as the caller's status
+    (the collector passes ``completed``) and node reason ``coverage_plateau_stop``.
+    The stored status and termination reason are exactly the pair ``final_label``
+    returns. A plateau under the bar stays ``coverage_plateau_stop``.
+    """
+    reason = "" if node_reason is None else str(node_reason)
+    state = "" if status is None else str(status)
+    if stop_cause == "coverage_plateau":
+        reason = "coverage_plateau_stop"
+    elif not reason:
+        if state == "timeout":
+            reason = "timeout"
+        elif state != "completed":
+            reason = "unknown"
+        else:
+            # Older explore builds complete without a reason. That was success.
+            reason = "success"
+    out_status, out_reason = final_label(
+        reason,
+        state,
+        final_coverage,
+        distance_m,
+        success_coverage,
+    )
+    timed_out = state == "timeout" and out_status == "completed"
+    return out_status, out_reason, reason, timed_out
