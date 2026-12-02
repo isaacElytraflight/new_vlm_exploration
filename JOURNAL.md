@@ -6,6 +6,20 @@ Add a new dated section at the top when you work on this repo.
 
 ---
 
+## 2026-12-02 — JR-9 follow-up: plateau anchor and label
+
+**Branch:** `feature/global-local-gridmap` (committed, not pushed).
+
+**Why:** The plateau window reset only when a sample beat the running best by more than `plateau_eps`. A creep of +0.001 per sample never reset it, and the stop clock could elapse during that climb or at the instant coverage crossed the bar after a long flat spell. A plateau stop also forced `termination_reason=success` even when final coverage was under the bar.
+
+**What changed:** The window anchor is the coverage at the start of the current window. Cumulative gain above `plateau_eps` resets it. `should_stop` is `now - max(last_material_t, coverage_bar_reached_t_s) >= plateau_stop_s`. The collector passes the raw status (`completed`, unless coverage stats already failed) and node reason `coverage_plateau_stop` into `final_label` and stores that pair. `stop_cause` stays `coverage_plateau`. A sub-bar plateau is not relabeled success.
+
+**Verified:** colcon test-result 226 tests, 0 failures (gtest XML 215 cases, 0 failures). Container pytest `test_py` 194 passed (`test_media_stitch.py` ignored). Host `pytest experiments` 181 passed, 3 skipped. No sim episode, no VLM call. `~/.config/gemini.env` was not read.
+
+**What did not work:** Nothing failed in the test runs.
+
+---
+
 ## 2026-12-02 — JR-9 coverage success label and plateau stop
 
 **Branch:** `feature/global-local-gridmap` (committed, not pushed). Spec: `~/glg_logs/labels_spec.md`. Summary: `~/glg_logs/labels_agent_summary.md`.
