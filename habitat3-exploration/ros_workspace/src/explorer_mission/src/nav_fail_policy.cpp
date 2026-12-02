@@ -126,6 +126,21 @@ bool shouldRedetectBeforeComplete(
   return kills_since_detect > 0 && redetects_done < max_redetects;
 }
 
+TerminationReason classifyCompletion(
+  int /*steps*/,
+  size_t /*last_kept*/,
+  int kills_since_arrival,
+  bool degenerate_exhausted)
+{
+  if (degenerate_exhausted) {
+    return TerminationReason::kDegenerateStart;
+  }
+  if (kills_since_arrival > 0) {
+    return TerminationReason::kExhaustedAfterFailures;
+  }
+  return TerminationReason::kSuccess;
+}
+
 bool shouldTerminateAfterReturnToPriorFailed(bool /*have_alternate_sanctuary*/)
 {
   return false;
@@ -146,6 +161,8 @@ const char * terminationReasonCStr(TerminationReason reason)
       return "step_budget";
     case TerminationReason::kDegenerateStart:
       return "degenerate_start";
+    case TerminationReason::kExhaustedAfterFailures:
+      return "exhausted_after_failures";
     case TerminationReason::kUnknown:
     default:
       return "unknown";
@@ -171,6 +188,9 @@ TerminationReason terminationReasonFromString(const std::string & s)
   }
   if (s == "degenerate_start") {
     return TerminationReason::kDegenerateStart;
+  }
+  if (s == "exhausted_after_failures") {
+    return TerminationReason::kExhaustedAfterFailures;
   }
   return TerminationReason::kUnknown;
 }

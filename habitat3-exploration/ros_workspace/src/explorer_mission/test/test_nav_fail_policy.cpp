@@ -27,6 +27,7 @@ using explorer_mission::decideDegenerateStart;
 using explorer_mission::startOkClearanceThresholdM;
 using explorer_mission::shouldDowngradeRepeatedInaccessible;
 using explorer_mission::shouldRedetectBeforeComplete;
+using explorer_mission::classifyCompletion;
 using explorer_mission::kMaxWedgedKeepLivePerGoal;
 using explorer_mission::Pose2d;
 using explorer_mission::kDefaultStuckRetreatM;
@@ -202,10 +203,30 @@ TEST(TerminationReason, RoundTripStrings_Positive)
   EXPECT_STREQ(terminationReasonCStr(TerminationReason::kSuccess), "success");
   EXPECT_STREQ(terminationReasonCStr(TerminationReason::kStepBudget), "step_budget");
   EXPECT_STREQ(terminationReasonCStr(TerminationReason::kDegenerateStart), "degenerate_start");
+  EXPECT_STREQ(
+    terminationReasonCStr(TerminationReason::kExhaustedAfterFailures),
+    "exhausted_after_failures");
   EXPECT_EQ(terminationReasonFromString("stuck"), TerminationReason::kStuck);
   EXPECT_EQ(terminationReasonFromString("step_budget"), TerminationReason::kStepBudget);
   EXPECT_EQ(
     terminationReasonFromString("degenerate_start"), TerminationReason::kDegenerateStart);
+  EXPECT_EQ(
+    terminationReasonFromString("exhausted_after_failures"),
+    TerminationReason::kExhaustedAfterFailures);
+}
+
+TEST(CompletionLabel, DegenerateExhaustedAndKillsSinceArrival_Positive)
+{
+  EXPECT_EQ(
+    classifyCompletion(0, 0, 0, true), TerminationReason::kDegenerateStart);
+  EXPECT_EQ(
+    classifyCompletion(12, 4, 5, false), TerminationReason::kExhaustedAfterFailures);
+}
+
+TEST(CompletionLabel, CleanCompleteStaysSuccess_Negative)
+{
+  EXPECT_EQ(classifyCompletion(20, 0, 0, false), TerminationReason::kSuccess);
+  EXPECT_EQ(classifyCompletion(0, 3, 0, false), TerminationReason::kSuccess);
 }
 
 TEST(DegenerateStart, EmptyZeroStepRetriesThenGivesUp_Positive)

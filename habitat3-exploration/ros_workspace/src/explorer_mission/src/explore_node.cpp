@@ -444,11 +444,12 @@ public:
             get_logger(),
             "Degenerate start persisted after %d retries — ending",
             degenerate_start_retries_);
+          const auto reason = explorer_mission::classifyCompletion(
+            episode_steps_, last_kept_frontiers_, kills_since_arrival_, true);
           publishPhase(
             "complete", statusNodeId(), 0, true,
             "degenerate start: no frontiers before any navigation",
-            explorer_mission::terminationReasonCStr(
-              explorer_mission::TerminationReason::kDegenerateStart));
+            explorer_mission::terminationReasonCStr(reason));
           break;
         }
         if (explorer_mission::shouldRedetectBeforeComplete(
@@ -482,10 +483,11 @@ public:
               explorer_mission::TerminationReason::kStuck));
           break;
         }
+        const auto reason = explorer_mission::classifyCompletion(
+          episode_steps_, last_kept_frontiers_, kills_since_arrival_, false);
         publishPhase(
           "complete", statusNodeId(), 0, true, decision.detail,
-          explorer_mission::terminationReasonCStr(
-            explorer_mission::TerminationReason::kSuccess));
+          explorer_mission::terminationReasonCStr(reason));
         break;
       }
 
@@ -531,6 +533,7 @@ public:
         }
         brain_->onNavFailed(decision.goal_id, nav.mark_frontier_dead);
         ++kills_since_detect_;
+        ++kills_since_arrival_;
         publishTree();
         continue;
       }
@@ -538,6 +541,7 @@ public:
       const bool already_visited = brain_->isVisited(decision.goal_id);
       brain_->onArrived(decision.goal_id, decision.goal);
       kills_since_detect_ = 0;
+      kills_since_arrival_ = 0;
       redetects_without_arrival_ = 0;
       if (!brain_->usesFrontierTree()) {
         greedy_visited_poses_.push_back(decision.goal);
@@ -2551,6 +2555,7 @@ private:
   int degenerate_retries_done_{0};
   int max_redetect_before_complete_{3};
   int kills_since_detect_{0};
+  int kills_since_arrival_{0};
   int redetects_without_arrival_{0};
   size_t last_kept_frontiers_{0};
   std::atomic<uint64_t> grid_rx_seq_{0};

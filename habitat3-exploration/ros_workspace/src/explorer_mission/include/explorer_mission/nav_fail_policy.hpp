@@ -143,8 +143,20 @@ enum class TerminationReason : uint8_t
   kStepBudget = 4,
   /// Brain completed before any navigation on an empty frontier set.
   kDegenerateStart = 5,
+  /// kComplete only after frontiers were killed since the last arrival.
+  kExhaustedAfterFailures = 6,
   kUnknown = 255,
 };
+
+/// Label an accepted brain completion. Wedge-guard terminations stay "stuck"
+/// and do not go through this function.
+/// `degenerate_exhausted` wins. Otherwise any kill since the last arrival is
+/// "exhausted_after_failures"; a clean completion is "success".
+TerminationReason classifyCompletion(
+  int steps,
+  size_t last_kept,
+  int kills_since_arrival,
+  bool degenerate_exhausted);
 
 const char * terminationReasonCStr(TerminationReason reason);
 TerminationReason terminationReasonFromString(const std::string & s);

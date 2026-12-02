@@ -78,6 +78,17 @@ def test_csv_row_uses_collector_coverage_positive():
     assert "4,2,1,0.81,step_budget" in text
 
 
+def test_new_termination_reasons_pass_through_positive():
+    for reason in ("degenerate_start", "exhausted_after_failures"):
+        summary = load_antistuck_summary(
+            '{"false_unreachable_count": 0, "stuck_events": 1, '
+            '"recovery_success": 0, "termination_reason": "' + reason + '"}'
+        )
+        row = antistuck_csv_row(summary, final_coverage=0.2, termination_reason=reason)
+        assert row["termination_reason"] == reason
+        assert reason in render_antistuck_csv(row)
+
+
 def test_greedy_stress_matrix_covers_ablation_cells_positive():
     cfg = ExperimentConfig.from_yaml(
         Path(__file__).resolve().parents[1] / "configs" / "greedy_stress.yaml"
