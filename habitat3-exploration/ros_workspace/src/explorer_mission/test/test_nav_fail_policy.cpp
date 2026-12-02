@@ -22,6 +22,8 @@ using explorer_mission::newGoalFailClassCStr;
 using explorer_mission::shouldMarkDeadAfterStuckRecovery;
 using explorer_mission::shouldSoftSkipWedgedGoal;
 using explorer_mission::shouldAcceptBrainComplete;
+using explorer_mission::DegenerateStartAction;
+using explorer_mission::decideDegenerateStart;
 using explorer_mission::kMaxWedgedKeepLivePerGoal;
 using explorer_mission::Pose2d;
 using explorer_mission::kDefaultStuckRetreatM;
@@ -196,8 +198,25 @@ TEST(TerminationReason, RoundTripStrings_Positive)
 {
   EXPECT_STREQ(terminationReasonCStr(TerminationReason::kSuccess), "success");
   EXPECT_STREQ(terminationReasonCStr(TerminationReason::kStepBudget), "step_budget");
+  EXPECT_STREQ(terminationReasonCStr(TerminationReason::kDegenerateStart), "degenerate_start");
   EXPECT_EQ(terminationReasonFromString("stuck"), TerminationReason::kStuck);
   EXPECT_EQ(terminationReasonFromString("step_budget"), TerminationReason::kStepBudget);
+  EXPECT_EQ(
+    terminationReasonFromString("degenerate_start"), TerminationReason::kDegenerateStart);
+}
+
+TEST(DegenerateStart, EmptyZeroStepRetriesThenGivesUp_Positive)
+{
+  EXPECT_EQ(decideDegenerateStart(0, 0, 0, 3), DegenerateStartAction::kRetry);
+  EXPECT_EQ(decideDegenerateStart(0, 0, 2, 3), DegenerateStartAction::kRetry);
+  EXPECT_EQ(decideDegenerateStart(0, 0, 3, 3), DegenerateStartAction::kExhausted);
+}
+
+TEST(DegenerateStart, MovedOrKeptFrontiersIsNotDegenerate_Negative)
+{
+  EXPECT_EQ(decideDegenerateStart(1, 0, 0, 3), DegenerateStartAction::kNotDegenerate);
+  EXPECT_EQ(decideDegenerateStart(0, 4, 0, 3), DegenerateStartAction::kNotDegenerate);
+  EXPECT_EQ(decideDegenerateStart(2, 3, 0, 3), DegenerateStartAction::kNotDegenerate);
 }
 
 TEST(TerminationReason, UnknownString_Negative)

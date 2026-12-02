@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -109,6 +110,8 @@ public:
     stubborn_max_tries_ = declare_parameter<int>("stubborn_max_tries", 10);
     forward_fail_trigger_ = declare_parameter<int>("forward_fail_trigger", 10);
     step_budget_ = declare_parameter<int>("step_budget", 0);
+    initial_scan_retries_ = declare_parameter<int>("initial_scan_retries", 3);
+    degenerate_start_retries_ = declare_parameter<int>("degenerate_start_retries", 3);
     gt_navmesh_check_ = declare_parameter<bool>("gt_navmesh_check", false);
     gt_socket_path_ = declare_parameter<std::string>(
       "gt_navmesh_socket", "/tmp/habitat_engine.sock");
@@ -249,15 +252,25 @@ public:
     RCLCPP_INFO(get_logger(), "Waiting for map (/grid_map + map TF)...");
     const auto start_wait = now();
     bool bootstrap_sent = false;
+    int map_base_ok_streak = 0;
     while (rclcpp::ok() &&
       (now() - start_wait).seconds() < 90.0)
     {
-      updateRobotPoseFromTf();
+      const bool tf_ok = updateRobotPoseFromTf();
+      bool have_grid = false;
       {
         std::lock_guard<std::mutex> lock(grid_mutex_);
-        if (have_grid_ && tf_received_) {
+        have_grid = have_grid_;
+      }
+      // Two consecutive map->base_link lookups in this node's own buffer.
+      // A single early TF message is not enough (unconnected trees at t≈0.5s).
+      if (have_grid && tf_ok) {
+        ++map_base_ok_streak;
+        if (map_base_ok_streak >= 2) {
           break;
         }
+      } else {
+        map_base_ok_streak = 0;
       }
       if (!bootstrap_sent && (now() - start_wait).seconds() > 8.0) {
         bootstrap_sent = true;
@@ -279,12 +292,13 @@ public:
 
     {
       std::lock_guard<std::mutex> lock(grid_mutex_);
-      if (!have_grid_ || !tf_received_) {
+      if (!have_grid_ || !tf_received_ || map_base_ok_streak < 2) {
         RCLCPP_ERROR(
           get_logger(),
-          "Timed out waiting for map (/grid_map=%s, map TF=%s)",
+          "Timed out waiting for map (/grid_map=%s, map TF=%s, consecutive=%d)",
           have_grid_ ? "ok" : "missing",
-          tf_received_ ? "ok" : "missing");
+          tf_received_ ? "ok" : "missing",
+          map_base_ok_streak);
         return false;
       }
     }
@@ -306,7 +320,24 @@ public:
 
     // Initial 360° at episode start (root / spawn is still unvisited).
     publishPhase("scanning", 0, 0, false, "initial scan");
-    performScanIfNeeded(/*force=*/true);
+    bool initial_scan_ok = false;
+    const int scan_tries = std::max(0, initial_scan_retries_) + 1;
+    for (int attempt = 1; attempt <= scan_tries; ++attempt) {
+      initial_scan_ok = performScanIfNeeded(/*force=*/true);
+      if (initial_scan_ok) {
+        break;
+      }
+      RCLCPP_WARN(
+        get_logger(),
+        "Initial 360 scan failed (attempt %d/%d)",
+        attempt, scan_tries);
+      if (attempt < scan_tries) {
+        rclcpp::sleep_for(std::chrono::seconds(1));
+      }
+    }
+    if (initial_scan_ok) {
+      waitForGridUpdatedAfterScan(3.0);
+    }
     // Mark spawn / root visited so return-home / backtrack does not re-scan.
     if (brain_->usesFrontierTree() && !brain_->isVisited(statusNodeId())) {
       brain_->onArrived(statusNodeId(), current_pos_);
@@ -371,6 +402,32 @@ public:
             "waiting for blacklisted frontier re-admission");
           rclcpp::sleep_for(std::chrono::milliseconds(200));
           continue;
+        }
+        const auto deg = explorer_mission::decideDegenerateStart(
+          episode_steps_, last_kept_frontiers_,
+          degenerate_retries_done_, degenerate_start_retries_);
+        if (deg == explorer_mission::DegenerateStartAction::kRetry) {
+          ++degenerate_retries_done_;
+          RCLCPP_WARN(
+            get_logger(),
+            "Degenerate start: 0 steps and 0 frontiers (retry %d/%d) — rescanning",
+            degenerate_retries_done_, degenerate_start_retries_);
+          rclcpp::sleep_for(std::chrono::seconds(1));
+          performScanIfNeeded(/*force=*/true);
+          scanned_detect_keys_.erase(detect_key);
+          continue;
+        }
+        if (deg == explorer_mission::DegenerateStartAction::kExhausted) {
+          RCLCPP_ERROR(
+            get_logger(),
+            "Degenerate start persisted after %d retries — ending",
+            degenerate_start_retries_);
+          publishPhase(
+            "complete", statusNodeId(), 0, true,
+            "degenerate start: no frontiers before any navigation",
+            explorer_mission::terminationReasonCStr(
+              explorer_mission::TerminationReason::kDegenerateStart));
+          break;
         }
         updateRobotPoseFromTf();
         const bool start_ok = explorer_mission::isStartClearanceOk(
@@ -466,6 +523,7 @@ private:
     std::lock_guard<std::mutex> lock(grid_mutex_);
     latest_grid_ = *msg;
     have_grid_ = true;
+    grid_rx_seq_.fetch_add(1, std::memory_order_relaxed);
   }
 
   void costmapCb(const nav_msgs::msg::OccupancyGrid::SharedPtr msg)
@@ -798,6 +856,7 @@ private:
       "Frontier detect: kept=%zu (deduped %zu→%zu) keep_r=%.1fm excl_r=%.1fm",
       contours.size(), before_dedupe, contours.size(),
       frontier_detection_radius_, frontier_exclusion_radius_);
+    last_kept_frontiers_ = contours.size();
 
     std::vector<explorer_mission::FrontierCandidate> candidates;
     candidates.reserve(contours.size());
@@ -1160,7 +1219,7 @@ private:
     return std::abs(diff);
   }
 
-  void updateRobotPoseFromTf()
+  bool updateRobotPoseFromTf()
   {
     try {
       const auto transform = tf_buffer_.lookupTransform(
@@ -1185,25 +1244,48 @@ private:
       {
         robot_path_.push_back(current_pos_);
       }
+      return true;
     } catch (const tf2::TransformException & ex) {
       RCLCPP_WARN_THROTTLE(
         get_logger(), *get_clock(), 1000,
         "TF lookup failed: %s", ex.what());
+      return false;
     }
   }
 
-  void performScanIfNeeded(bool force = false)
+  /// Block until /grid_map arrives with a sequence newer than the scan, or `bound_s`.
+  void waitForGridUpdatedAfterScan(double bound_s)
+  {
+    const uint64_t seen = grid_rx_seq_.load(std::memory_order_relaxed);
+    const auto t0 = std::chrono::steady_clock::now();
+    while (rclcpp::ok()) {
+      if (grid_rx_seq_.load(std::memory_order_relaxed) > seen) {
+        return;
+      }
+      const double elapsed =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      if (elapsed >= bound_s) {
+        RCLCPP_WARN(
+          get_logger(),
+          "No /grid_map received after scan within %.1fs", bound_s);
+        return;
+      }
+      rclcpp::sleep_for(std::chrono::milliseconds(50));
+    }
+  }
+
+  bool performScanIfNeeded(bool force = false)
   {
     rclcpp::sleep_for(std::chrono::milliseconds(100));
 
     bool should_scan = force;
     if (!should_scan) {
       // Legacy distance heuristic removed: callers pass force on unvisited arrivals.
-      return;
+      return true;
     }
 
     if (!rotate_client_->wait_for_action_server(std::chrono::seconds(5))) {
-      return;
+      return false;
     }
 
     const char * scan_why = (counter_ == 0)
@@ -1216,12 +1298,12 @@ private:
     if (future.wait_for(std::chrono::seconds(120)) != std::future_status::ready) {
       cached_images_.clear();
       cached_orientations_.clear();
-      return;
+      return false;
     }
 
     const auto goal_handle = future.get();
     if (!goal_handle) {
-      return;
+      return false;
     }
 
     auto result_future = rotate_client_->async_get_result(goal_handle);
@@ -1229,13 +1311,15 @@ private:
       rotate_client_->async_cancel_goal(goal_handle);
       cached_images_.clear();
       cached_orientations_.clear();
-      return;
+      return false;
     }
 
     const auto wrapped = result_future.get();
+    bool rotate_ok = false;
     if (wrapped.code == rclcpp_action::ResultCode::SUCCEEDED && wrapped.result->success) {
       cached_images_ = wrapped.result->cached_images;
       cached_orientations_ = wrapped.result->cached_orientations;
+      rotate_ok = true;
     } else {
       cached_images_.clear();
       cached_orientations_.clear();
@@ -1244,6 +1328,7 @@ private:
     scan_points_.push_back(current_pos_);
     ++counter_;
     publishPhase("scanning", statusNodeId(), 0, false, "rotate_360 done");
+    return rotate_ok;
   }
 
   bool returnToScanPoseWithRetry(uint32_t scan_id, const cv::Point2f & scan_pose)
@@ -2339,6 +2424,11 @@ private:
   int stubborn_max_tries_{10};
   int forward_fail_trigger_{10};
   int step_budget_{0};
+  int initial_scan_retries_{3};
+  int degenerate_start_retries_{3};
+  int degenerate_retries_done_{0};
+  size_t last_kept_frontiers_{0};
+  std::atomic<uint64_t> grid_rx_seq_{0};
   bool gt_navmesh_check_{false};
   std::string gt_socket_path_{"/tmp/habitat_engine.sock"};
   int episode_steps_{0};

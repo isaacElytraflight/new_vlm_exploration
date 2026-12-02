@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -78,6 +79,18 @@ bool shouldSoftSkipWedgedGoal(uint32_t keep_live_attempts_on_goal);
 /// Otherwise soft-skips emptied live_ and would fake-complete (seed1 hazard).
 bool shouldAcceptBrainComplete(bool start_clearance_ok);
 
+/// Zero-step completion on an empty detection is a degenerate start, not success.
+/// Retry while `retries_done < max_retries`; give up once the budget is spent.
+enum class DegenerateStartAction : uint8_t
+{
+  kNotDegenerate = 0,
+  kRetry = 1,
+  kExhausted = 2,
+};
+
+DegenerateStartAction decideDegenerateStart(
+  int steps, size_t kept, int retries_done, int max_retries);
+
 /// When thrash + return-to-prior fails: never end the episode here — mark the
 /// NEW frontier dead and continue. Alternate sanctuaries are best-effort only.
 /// (Ablation seed0: nearPose short-circuit + terminate left 17 live frontiers.)
@@ -109,6 +122,8 @@ enum class TerminationReason : uint8_t
   kInterrupted = 3,
   /// Fixed action-step budget (Habitat-style). Coverage is whatever was mapped.
   kStepBudget = 4,
+  /// Brain completed before any navigation on an empty frontier set.
+  kDegenerateStart = 5,
   kUnknown = 255,
 };
 

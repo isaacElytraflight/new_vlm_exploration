@@ -82,6 +82,18 @@ bool shouldAcceptBrainComplete(bool start_clearance_ok)
   return start_clearance_ok;
 }
 
+DegenerateStartAction decideDegenerateStart(
+  int steps, size_t kept, int retries_done, int max_retries)
+{
+  if (steps != 0 || kept != 0) {
+    return DegenerateStartAction::kNotDegenerate;
+  }
+  if (retries_done < max_retries) {
+    return DegenerateStartAction::kRetry;
+  }
+  return DegenerateStartAction::kExhausted;
+}
+
 bool shouldTerminateAfterReturnToPriorFailed(bool /*have_alternate_sanctuary*/)
 {
   return false;
@@ -100,6 +112,8 @@ const char * terminationReasonCStr(TerminationReason reason)
       return "interrupted";
     case TerminationReason::kStepBudget:
       return "step_budget";
+    case TerminationReason::kDegenerateStart:
+      return "degenerate_start";
     case TerminationReason::kUnknown:
     default:
       return "unknown";
@@ -122,6 +136,9 @@ TerminationReason terminationReasonFromString(const std::string & s)
   }
   if (s == "step_budget") {
     return TerminationReason::kStepBudget;
+  }
+  if (s == "degenerate_start") {
+    return TerminationReason::kDegenerateStart;
   }
   return TerminationReason::kUnknown;
 }

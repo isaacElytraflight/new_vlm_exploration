@@ -44,6 +44,7 @@ public:
     base_frame_ = declare_parameter<std::string>("base_frame", "base_link");
     image_topic_ = declare_parameter<std::string>("image_topic", "/image_data");
     rotate_steps_ = declare_parameter<int>("rotate_steps", 36);
+    start_tf_timeout_s_ = declare_parameter<double>("start_tf_timeout_s", 5.0);
 
     discrete_move_client_ = rclcpp_action::create_client<DiscreteMove>(
       this, "/movement/discrete_move");
@@ -75,11 +76,12 @@ private:
     image_received_ = true;
   }
 
-  bool getRobotYawDeg(double & yaw_deg)
+  bool getRobotYawDeg(double & yaw_deg, double timeout_s)
   {
     try {
+      const double wait_s = timeout_s > 0.0 ? timeout_s : 0.0;
       const auto transform = tf_buffer_.lookupTransform(
-        map_frame_, base_frame_, tf2::TimePointZero, tf2::durationFromSec(0.1));
+        map_frame_, base_frame_, tf2::TimePointZero, tf2::durationFromSec(wait_s));
       tf2::Quaternion q(
         transform.transform.rotation.x,
         transform.transform.rotation.y,
@@ -198,7 +200,7 @@ private:
     goal_handle->publish_feedback(feedback);
 
     double starting_yaw = 0.0;
-    if (!getRobotYawDeg(starting_yaw)) {
+    if (!getRobotYawDeg(starting_yaw, start_tf_timeout_s_)) {
       result->success = false;
       result->message = "Failed to get starting yaw";
       goal_handle->abort(result);
@@ -220,7 +222,7 @@ private:
       }
 
       double yaw = 0.0;
-      if (getRobotYawDeg(yaw)) {
+      if (getRobotYawDeg(yaw, 0.1)) {
         sensor_msgs::msg::Image::SharedPtr image;
         {
           std::lock_guard<std::mutex> lock(image_mutex_);
@@ -279,6 +281,7 @@ private:
   std::string base_frame_;
   std::string image_topic_;
   int rotate_steps_{36};
+  double start_tf_timeout_s_{5.0};
 
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
