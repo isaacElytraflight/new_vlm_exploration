@@ -117,6 +117,17 @@ class CoverageSampleRing:
         xs, ys = zip(*self._buf)
         return list(xs), list(ys)
 
+    def clear(self) -> None:
+        self._buf.clear()
+
+
+def reset_coverage_track(
+    ring: CoverageSampleRing,
+) -> Tuple[float, Optional[Tuple[float, float]]]:
+    """Zero path integration and drop chart samples. Returns (meters, prev_xy)."""
+    ring.clear()
+    return 0.0, None
+
 
 def _draw_axis_label_vertical(
     img: "Image.Image",

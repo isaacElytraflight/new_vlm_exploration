@@ -83,6 +83,38 @@ def episode_env_lines() -> list[str]:
     return lines
 
 
+def wait_for_start_env_line(enabled: bool) -> str:
+    """Episode .env line that holds explore until the collector calls start."""
+    return "EXPLORER_WAIT_FOR_START=true" if enabled else "EXPLORER_WAIT_FOR_START=false"
+
+
+def collector_cli_suffix(*, trigger_start: bool) -> str:
+    """Extra experiment_collect flags. Empty when the handshake is off."""
+    return "--trigger-start" if trigger_start else ""
+
+
+def collector_script_flags(
+    *,
+    timeout_s: int,
+    output: str,
+    progress_file: str = "",
+    trigger_start: bool = False,
+) -> str:
+    """Argv tail passed to experiment_collect.py inside the episode container."""
+    progress_arg = (
+        f"--progress-file {shlex.quote(progress_file)} " if progress_file else ""
+    )
+    trigger_arg = collector_cli_suffix(trigger_start=trigger_start)
+    if trigger_arg:
+        trigger_arg += " "
+    return (
+        f"--timeout-s {int(timeout_s)} "
+        f"--output {shlex.quote(output)} "
+        f"{trigger_arg}"
+        f"{progress_arg}"
+    )
+
+
 def build_tmux_episode_start_cmd(env_file: str) -> str:
     """Shell snippet to (re)create the habitat tmux session running start_sim.sh.
 
@@ -683,6 +715,7 @@ class ExperimentOrchestrator:
                 f"{shlex.quote(f'HABITAT_EVAL_FOV_DEG={float(spec.eval_config.fov_deg)}')} "
                 f"{shlex.quote(f'HABITAT_EVAL_RADIUS_M={float(spec.eval_config.reveal_radius_m)}')} "
                 f"{shlex.quote(f'EXPLORER_BRAIN_ID={brain_id}')} "
+                f"{shlex.quote(wait_for_start_env_line(self.config.start_handshake))} "
                 + "".join(f"{shlex.quote(line)} " for line in episode_env_lines())
                 + f"> {shlex.quote(env_file)}"
             )
@@ -809,10 +842,11 @@ class ExperimentOrchestrator:
         container_progress = (
             f"{run_dir}/.episode_progress.json" if progress_file is not None else ""
         )
-        progress_arg = (
-            f"--progress-file {shlex.quote(container_progress)} "
-            if container_progress
-            else ""
+        flags = collector_script_flags(
+            timeout_s=int(spec.timeout_s),
+            output=container_out,
+            progress_file=container_progress,
+            trigger_start=self.config.start_handshake,
         )
         cmd = [
             "docker",
@@ -824,9 +858,7 @@ class ExperimentOrchestrator:
                 "source /opt/ros/jazzy/setup.bash && "
                 "source /opt/explorer_workspace/ros_workspace/install/setup.bash && "
                 "/usr/bin/python3 /workspace/scripts/experiment_collect.py "
-                f"--timeout-s {int(spec.timeout_s)} "
-                f"--output {shlex.quote(container_out)} "
-                f"{progress_arg}"
+                f"{flags}"
             ),
         ]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

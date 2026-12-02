@@ -29,6 +29,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Float32MultiArray
 
 from explorer_bridge.habitat_ipc import DEFAULT_SOCKET_PATH, HabitatIpcClient, HabitatIpcError
+from std_srvs.srv import Trigger
 
 
 def utc_now_iso() -> str:
@@ -69,6 +70,7 @@ class ExperimentCollector(Node):
         timeout_s: float,
         sample_hz: float,
         progress_file: Path | None = None,
+        trigger_start: bool = False,
     ) -> None:
         super().__init__("experiment_collect")
         self._timeout_s = float(timeout_s)
@@ -76,6 +78,10 @@ class ExperimentCollector(Node):
         self._started_mono = time.monotonic()
         self._started_at = utc_now_iso()
         self._progress_file = progress_file
+        self._trigger_start = bool(trigger_start)
+        self._start_signal_sent = False
+        self._saw_odom = False
+        self._saw_snap = False
 
         self._complete = False
         self._phase = "waiting"
@@ -122,6 +128,7 @@ class ExperimentCollector(Node):
         self._maybe_write_progress()
 
     def _odom_cb(self, msg: Odometry) -> None:
+        self._saw_odom = True
         x = float(msg.pose.pose.position.x)
         y = float(msg.pose.pose.position.y)
         t_s = time.monotonic() - self._started_mono
@@ -135,6 +142,7 @@ class ExperimentCollector(Node):
     def _snap_cb(self, msg: Float32MultiArray) -> None:
         if len(msg.data) < 4:
             return
+        self._saw_snap = True
         now = time.monotonic()
         if now - self._last_sample_mono < self._sample_period:
             return
@@ -210,9 +218,11 @@ class ExperimentCollector(Node):
         # only when the host orchestrator launches it inside the container with PYTHONPATH.
         try:
             from experiments.antistuck import antistuck_csv_row, load_antistuck_summary, render_antistuck_csv
+            from experiments.collector_timing import collector_lag_s, coverage_samples_distance_m
         except ImportError:
             sys.path.insert(0, "/workspace")
             from experiments.antistuck import antistuck_csv_row, load_antistuck_summary, render_antistuck_csv
+            from experiments.collector_timing import collector_lag_s, coverage_samples_distance_m
         summary = load_antistuck_summary(summary_text)
         try:
             explore_summary_raw = json.loads(summary_text) if summary_text.strip() else {}
@@ -247,7 +257,49 @@ class ExperimentCollector(Node):
             "detail": self._detail,
             "coverage_samples": self._coverage_samples,
             "trajectory": self._trajectory,
+            "start_signal_sent": bool(self._start_signal_sent),
+            "collector_lag_s": (
+                collector_lag_s(explore_summary_raw.get("episode_wall_s"), elapsed)
+                if isinstance(explore_summary_raw, dict)
+                and "episode_wall_s" in explore_summary_raw
+                else None
+            ),
+            "coverage_samples_distance_m": coverage_samples_distance_m(self._coverage_samples),
         }
+
+    def arm_start_handshake(self, *, ready_timeout_s: float = 60.0) -> None:
+        """Wait for odom + coverage, reset meters, then call /exploration/start."""
+        if not self._trigger_start:
+            return
+        deadline = time.monotonic() + float(ready_timeout_s)
+        while rclpy.ok() and time.monotonic() < deadline:
+            rclpy.spin_once(self, timeout_sec=0.2)
+            if self._saw_odom and self._saw_snap:
+                break
+        if not (self._saw_odom and self._saw_snap):
+            self.get_logger().error(
+                "Timed out waiting for /odom and coverage_snapshot before start"
+            )
+        self._call_trigger("/coverage_metrics/reset")
+        self._distance_m = 0.0
+        self._prev_xy = None
+        self._trajectory = []
+        self._coverage_samples = []
+        self._last_sample_mono = 0.0
+        self._started_mono = time.monotonic()
+        self._start_signal_sent = self._call_trigger("/exploration/start")
+
+    def _call_trigger(self, service_name: str, timeout_s: float = 60.0) -> bool:
+        client = self.create_client(Trigger, service_name)
+        if not client.wait_for_service(timeout_sec=timeout_s):
+            self.get_logger().error(f"Service {service_name} not available")
+            return False
+        future = client.call_async(Trigger.Request())
+        rclpy.spin_until_future_complete(self, future, timeout_sec=timeout_s)
+        if not future.done() or future.result() is None:
+            self.get_logger().error(f"Service {service_name} call failed")
+            return False
+        return bool(future.result().success)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -261,6 +313,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=None,
         help="Episode phase JSON for Elytra ablation progress",
     )
+    parser.add_argument(
+        "--trigger-start",
+        action="store_true",
+        help="Reset coverage meters and call /exploration/start before recording",
+    )
     args = parser.parse_args(argv)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -270,8 +327,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         timeout_s=args.timeout_s,
         sample_hz=args.sample_hz,
         progress_file=args.progress_file,
+        trigger_start=args.trigger_start,
     )
     try:
+        node.arm_start_handshake()
         payload = node.wait_until_done()
     finally:
         node.destroy_node()

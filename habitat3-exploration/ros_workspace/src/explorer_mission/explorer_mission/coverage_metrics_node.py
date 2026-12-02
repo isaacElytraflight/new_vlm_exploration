@@ -15,6 +15,7 @@ from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from sensor_msgs.msg import CompressedImage
 from std_msgs.msg import Float32MultiArray
+from std_srvs.srv import Trigger
 
 from explorer_bridge.habitat_ipc import DEFAULT_SOCKET_PATH, HabitatIpcClient, HabitatIpcError
 from explorer_mission.coverage_metrics import (
@@ -22,6 +23,7 @@ from explorer_mission.coverage_metrics import (
     coverage_ratio,
     integrate_path_meters,
     render_coverage_chart_jpeg,
+    reset_coverage_track,
 )
 
 
@@ -59,6 +61,7 @@ class CoverageMetricsNode(Node):
             Float32MultiArray, "exploration/debug/coverage_snapshot", 1
         )
         self.create_subscription(Odometry, odom_topic, self._odom_cb, 10)
+        self.create_service(Trigger, "coverage_metrics/reset", self._reset_cb)
         period = 1.0 / publish_hz if publish_hz > 0.0 else 0.5
         self.create_timer(period, self._tick)
 
@@ -80,6 +83,12 @@ class CoverageMetricsNode(Node):
             self._gt_m2 = float(gt)
         self._stats_ok = True
         return True
+
+    def _reset_cb(self, _request: Trigger.Request, response: Trigger.Response) -> Trigger.Response:
+        self._meters, self._prev_xy = reset_coverage_track(self._ring)
+        response.success = True
+        response.message = "reset"
+        return response
 
     def _odom_cb(self, msg: Odometry) -> None:
         x = float(msg.pose.pose.position.x)

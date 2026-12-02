@@ -2,6 +2,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -34,6 +35,7 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <std_msgs/msg/string.hpp>
+#include <std_srvs/srv/trigger.hpp>
 
 #include <explorer_msgs/action/discrete_move.hpp>
 #include <explorer_msgs/action/rotate360.hpp>
@@ -112,6 +114,23 @@ public:
     step_budget_ = declare_parameter<int>("step_budget", 0);
     initial_scan_retries_ = declare_parameter<int>("initial_scan_retries", 3);
     degenerate_start_retries_ = declare_parameter<int>("degenerate_start_retries", 3);
+    wait_for_start_signal_ = declare_parameter<bool>("wait_for_start_signal", false);
+    start_signal_timeout_s_ = declare_parameter<double>("start_signal_timeout_s", 300.0);
+    start_srv_ = create_service<std_srvs::srv::Trigger>(
+      "/exploration/start",
+      [this](
+        const std::shared_ptr<std_srvs::srv::Trigger::Request> /*request*/,
+        std::shared_ptr<std_srvs::srv::Trigger::Response> response)
+      {
+        bool already = false;
+        {
+          std::lock_guard<std::mutex> lock(start_mu_);
+          already = start_signaled_.exchange(true);
+        }
+        start_cv_.notify_all();
+        response->success = true;
+        response->message = already ? "already started" : "started";
+      });
     gt_navmesh_check_ = declare_parameter<bool>("gt_navmesh_check", false);
     gt_socket_path_ = declare_parameter<std::string>(
       "gt_navmesh_socket", "/tmp/habitat_engine.sock");
@@ -309,6 +328,7 @@ public:
 
   void startExploration()
   {
+    waitForStartSignal();
     RCLCPP_INFO(get_logger(), "Exploration started (brain=%s)", brain_->id().c_str());
     episode_t0_ = std::chrono::steady_clock::now();
     updateRobotPoseFromTf();
@@ -1250,6 +1270,31 @@ private:
         get_logger(), *get_clock(), 1000,
         "TF lookup failed: %s", ex.what());
       return false;
+    }
+  }
+
+  void waitForStartSignal()
+  {
+    if (!wait_for_start_signal_) {
+      return;
+    }
+    publishPhase(
+      "waiting_for_start", 0, 0, false, "waiting for /exploration/start");
+    RCLCPP_INFO(
+      get_logger(), "Waiting for /exploration/start (timeout %.0fs)",
+      start_signal_timeout_s_);
+    std::unique_lock<std::mutex> lock(start_mu_);
+    const double budget_s = start_signal_timeout_s_ > 0.0 ? start_signal_timeout_s_ : 0.0;
+    const bool signaled = start_cv_.wait_for(
+      lock, std::chrono::duration<double>(budget_s),
+      [this]() {return start_signaled_.load();});
+    if (!signaled) {
+      start_signal_timeout_.store(true);
+      start_signaled_.store(true);
+      RCLCPP_ERROR(
+        get_logger(),
+        "Timed out waiting for /exploration/start after %.0fs — starting anyway",
+        start_signal_timeout_s_);
     }
   }
 
@@ -2392,6 +2437,8 @@ private:
         << "  \"split_optimistic_success\": " << split_optimistic_success_ << ",\n"
         << "  \"split_recovery_attempts\": " << split_recovery_attempts_ << ",\n"
         << "  \"split_recovery_success\": " << split_recovery_success_ << ",\n"
+        << "  \"start_signal_timeout\": "
+        << (start_signal_timeout_.load() ? "true" : "false") << ",\n"
         << "  \"termination_reason\": \"" << reason << "\"\n"
         << "}\n";
     }
@@ -2429,6 +2476,13 @@ private:
   int degenerate_retries_done_{0};
   size_t last_kept_frontiers_{0};
   std::atomic<uint64_t> grid_rx_seq_{0};
+  bool wait_for_start_signal_{false};
+  double start_signal_timeout_s_{300.0};
+  std::atomic<bool> start_signaled_{false};
+  std::atomic<bool> start_signal_timeout_{false};
+  std::mutex start_mu_;
+  std::condition_variable start_cv_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr start_srv_;
   bool gt_navmesh_check_{false};
   std::string gt_socket_path_{"/tmp/habitat_engine.sock"};
   int episode_steps_{0};

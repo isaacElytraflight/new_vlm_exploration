@@ -121,9 +121,12 @@ if [ -f /data/antistuck_params.yaml ]; then
   ANTISTUCK_ARG="antistuck_params_file:=/data/antistuck_params.yaml"
 fi
 
+WAIT_FOR_START="${EXPLORER_WAIT_FOR_START:-false}"
+
 exec ros2 launch explorer_mission nav2_exploration.launch.py \
   driver_backend:=habitat \
   brain_id:="$BRAIN_ID" \
   navigation_mode:=discrete \
   frontiers_grid_topic:=/grid_map \
+  wait_for_start_signal:="$WAIT_FOR_START" \
   $ANTISTUCK_ARG

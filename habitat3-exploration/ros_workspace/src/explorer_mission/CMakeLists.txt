@@ -105,7 +105,7 @@ ament_target_dependencies(frontier_vlm_client_node
 add_executable(explore_node src/explore_node.cpp src/gt_navmesh_client.cpp)
 target_link_libraries(explore_node frontier_detection frontier_tree exploration_brain discrete_navigator nav2_navigator wall_unstick nav_fail_policy gridmap_split ${OpenCV_LIBS})
 ament_target_dependencies(explore_node
-  rclcpp rclcpp_action tf2_ros nav_msgs sensor_msgs std_msgs geometry_msgs
+  rclcpp rclcpp_action tf2_ros nav_msgs sensor_msgs std_msgs std_srvs geometry_msgs
   diagnostic_msgs explorer_msgs nav2_msgs)
 
 install(TARGETS

@@ -15,6 +15,7 @@ from explorer_mission.coverage_metrics import (
     integrate_path_meters,
     mapped_area_m2,
     render_coverage_chart_jpeg,
+    reset_coverage_track,
 )
 
 
@@ -147,6 +148,23 @@ def test_ring_buffer_keeps_newest_positive():
     xs, ys = ring.as_series()
     assert xs == [1.0, 2.0, 3.0]
     assert ys == [0.2, 0.3, 0.4]
+
+
+def test_reset_coverage_track_clears_samples_positive():
+    ring = CoverageSampleRing(maxlen=8)
+    ring.append(4.5, 0.3)
+    meters, prev = reset_coverage_track(ring)
+    assert meters == 0.0
+    assert prev is None
+    assert ring.as_series() == ([], [])
+
+
+def test_reset_coverage_track_empty_ring_negative():
+    ring = CoverageSampleRing(maxlen=4)
+    meters, prev = reset_coverage_track(ring)
+    assert meters == 0.0
+    assert prev is None
+    assert ring.as_series() == ([], [])
 
 
 def test_ring_buffer_empty_negative():

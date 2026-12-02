@@ -1,3 +1,5 @@
+import os
+
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
 from launch.conditions import IfCondition
@@ -20,6 +22,7 @@ def _explore_node(context, *_args, **_kwargs):
         "publish_debug_topics": arg("publish_debug_topics").lower() == "true",
         "brain_id": arg("brain_id"),
         "dfs_prefer_highest_openness": True,
+        "wait_for_start_signal": arg("wait_for_start_signal").lower() == "true",
     }]
     extra = arg("antistuck_params_file").strip()
     if extra:
@@ -71,6 +74,10 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("publish_debug_topics", default_value="false"),
         DeclareLaunchArgument("brain_id", default_value="vlm_tree_dfs"),
         DeclareLaunchArgument("antistuck_params_file", default_value=""),
+        DeclareLaunchArgument(
+            "wait_for_start_signal",
+            default_value=os.environ.get("EXPLORER_WAIT_FOR_START", "false"),
+        ),
 
         bridge_launch,
 

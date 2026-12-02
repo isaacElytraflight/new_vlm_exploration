@@ -73,6 +73,7 @@ def generate_launch_description() -> LaunchDescription:
     frontiers_grid_topic = LaunchConfiguration("frontiers_grid_topic")
     brain_id = LaunchConfiguration("brain_id")
     antistuck_params_file = LaunchConfiguration("antistuck_params_file")
+    wait_for_start_signal = LaunchConfiguration("wait_for_start_signal")
     use_nav2 = PythonExpression(["'", navigation_mode, "' == 'nav2'"])
 
     exploration_launch = IncludeLaunchDescription(
@@ -89,6 +90,7 @@ def generate_launch_description() -> LaunchDescription:
             "navigation_mode": navigation_mode,
             "brain_id": brain_id,
             "antistuck_params_file": antistuck_params_file,
+            "wait_for_start_signal": wait_for_start_signal,
         }.items(),
     )
 
@@ -118,6 +120,10 @@ def generate_launch_description() -> LaunchDescription:
         ),
         DeclareLaunchArgument("brain_id", default_value="vlm_tree_dfs"),
         DeclareLaunchArgument("antistuck_params_file", default_value=""),
+        DeclareLaunchArgument(
+            "wait_for_start_signal",
+            default_value=os.environ.get("EXPLORER_WAIT_FOR_START", "false"),
+        ),
 
         exploration_launch,
 

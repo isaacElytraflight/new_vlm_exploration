@@ -15,6 +15,17 @@ from experiments.profiles import ExplorationProfile, resolve_algorithm_profile
 DEFAULT_SCENE_ROOT = "/data/scene_datasets/mp3d"
 
 
+def _parse_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"expected a boolean, got {value!r}")
+
+
 @dataclass(frozen=True)
 class EvalConfig:
     fov_deg: float = 90.0
@@ -46,6 +57,8 @@ class ExperimentConfig:
     artifact_root: Path = field(default_factory=lambda: Path("sim/data/experiments"))
     container_name: str = "habitat3-sim"
     scene_root: str = DEFAULT_SCENE_ROOT
+    # Experiments hold explore until the collector calls /exploration/start.
+    start_handshake: bool = True
 
     @classmethod
     def from_yaml(cls, path: Path | str) -> "ExperimentConfig":
@@ -70,6 +83,7 @@ class ExperimentConfig:
             artifact_root=Path(artifact) if artifact else Path("sim/data/experiments"),
             container_name=str(data.get("container_name", "habitat3-sim")),
             scene_root=str(data.get("scene_root", DEFAULT_SCENE_ROOT)),
+            start_handshake=_parse_bool(data.get("start_handshake", True)),
         )
 
 
