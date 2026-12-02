@@ -6,6 +6,20 @@ Add a new dated section at the top when you work on this repo.
 
 ---
 
+## 2026-12-01 — JR-8 early stops and recorder lag
+
+**Branch:** `feature/global-local-gridmap` (committed, not pushed). Spec: `~/glg_logs/fixes_spec.md`. Summary: `~/glg_logs/fixes_agent_summary.md`.
+
+**Why:** About 5% of launches completed at 0 steps because rotate_360 aborted on an unconnected TF tree and the brain then saw an empty grid. Mid-run, a robot at 0.14–0.26 m clearance was marked inaccessible by the 0.20 m lattice while the optimistic chain was never consulted, and norad stopped after five such verdicts. The collector started 9–142 s after explore, so its odom integral missed the opening drive. Every norad profile apply failed with "Unknown profile".
+
+**What changed:** Startup waits for two consecutive map→base_link lookups and up to 5 s for the rotate_360 starting yaw, retries the initial scan, waits ≤3 s for a post-scan `/grid_map`, and ends a still-empty zero-step episode as `degenerate_start`. Experiments set `EXPLORER_WAIT_FOR_START=true` (`start_handshake`, default true) so explore blocks on `/exploration/start` until the collector has reset coverage meters. `brain:*` profiles apply. Inaccessible checks use the same optimistic global chain as split navigation, a footprint-sized start threshold in split mode, and treat a second same-pose inaccessible verdict as stuck. Completions after kills re-detect (bounded) and are labeled `exhausted_after_failures`. The wedge guard still says `stuck`.
+
+**Verified:** gtest XML 215 cases, 0 failures (colcon test-result prints 226 because it also counts the 11 ctest executables). Container pytest `test_py` 194 passed (`test_media_stitch.py` ignored). Host `pytest experiments` 144 passed, 3 skipped. No sim episode, no VLM call. `~/.config/gemini.env` was not read.
+
+**What did not work:** `ament_target_dependencies(std_srvs)` failed until `find_package(std_srvs)` was added. The profile test first looked for a closing quote immediately after the word "profile"; the script's message is `Unknown profile: $PROFILE`.
+
+---
+
 ## 2026-12-01 — Choice-brain timelapse marks the pick, not "1 1 5"
 
 **Branch:** `feature/global-local-gridmap` (left uncommitted).
