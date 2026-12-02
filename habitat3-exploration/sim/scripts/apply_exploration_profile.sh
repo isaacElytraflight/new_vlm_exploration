@@ -32,6 +32,11 @@ case "$PROFILE" in
     DFS_ORDER=highest
     PARENT_NEAREST=true
     ;;
+  brain:*)
+    BRAIN="${PROFILE#brain:}"
+    DFS_ORDER=highest
+    PARENT_NEAREST=true
+    ;;
   *)
     echo "Unknown profile: $PROFILE" >&2
     exit 1
