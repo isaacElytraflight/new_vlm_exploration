@@ -6,6 +6,18 @@ Add a new dated section at the top when you work on this repo.
 
 ---
 
+## 2026-12-01 — Choice-brain timelapse marks the pick, not "1 1 5"
+
+**Branch:** `feature/global-local-gridmap` (left uncommitted).
+
+**Why:** `vlm_frontier_choice` / `_norad` / `_global` store the pick as openness 5 and every other candidate as 1. `overlay_map` printed those digits, so the nav-plan timelapse read "1 1 1 1 5".
+
+**What changed (display only):** Brains whose id contains `frontier_choice`, plus the `aitha_vlm` alias, draw no numeric labels. The pending pick (score 5, not visited, not fully explored) gets a hot-pink star on the existing dot (BGR `255,0,200`). The orange current-node ring stays. `vlm_choice_dijkstra`, the openness-rating brains, and a missing/unknown id still print 0–5. Brain id is `MAP_OVERLAY_BRAIN_ID` if set, otherwise `/data/selected_brain.id` (mtime-cached, one read per frame). `openness_label_text`, scores, navigation, `vlm_node.py`, and the VLM prompt map (1..N badges) are unchanged.
+
+**Verified:** container `pytest test_py` — 192 passed, `test_media_stitch.py` ignored. No sim run. The key file was not read.
+
+---
+
 ## 2026-12-01 — Gemini Decision 1 backend `VLM_BACKEND=gemini_decision`
 
 **Branch:** `feature/global-local-gridmap` (left uncommitted).

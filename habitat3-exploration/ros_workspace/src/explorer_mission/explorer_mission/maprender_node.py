@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import math
+import os
+from collections.abc import Mapping
 from threading import Lock
 
 import cv2
@@ -26,6 +28,69 @@ COLOR_VISITED_ALIVE = (0, 255, 255)      # yellow
 COLOR_VISITED_DEAD = (255, 0, 0)         # blue
 COLOR_UNVISITED_DEAD = (128, 128, 128)   # grey
 COLOR_CURRENT_RING = (0, 165, 255)       # orange accent for current
+# Hot pink (BGR). Not the green/yellow/blue/grey/orange frontier colors.
+COLOR_CHOICE_PICK = (255, 0, 200)
+CHOICE_PICK_SCORE = 5
+SELECTED_BRAIN_PATH = "/data/selected_brain.id"
+# Display-only override. Unset → read selected_brain.id, same as vlm_node.
+MAP_OVERLAY_BRAIN_ENV = "MAP_OVERLAY_BRAIN_ID"
+# Launch alias whose C++ id() is vlm_frontier_choice (the 5-vs-1 encoding).
+_CHOICE_BRAIN_ALIASES = frozenset({"aitha_vlm"})
+
+_SELECTED_BRAIN_CACHE: dict[str, tuple[int, str]] = {}
+
+
+def uses_choice_score_encoding(brain_id: str) -> bool:
+    """True when this brain stores the pick as score 5 and other candidates as 1.
+
+    That encoding is the frontier-choice node (vlm_frontier_choice and its
+    _norad / _global variants). vlm_choice_dijkstra still uses real 0–5 ratings.
+    """
+    key = str(brain_id).strip()
+    if "frontier_choice" in key:
+        return True
+    return key in _CHOICE_BRAIN_ALIASES
+
+
+def clear_selected_brain_id_cache() -> None:
+    _SELECTED_BRAIN_CACHE.clear()
+
+
+def read_selected_brain_id(
+    path: str | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> str:
+    """Brain id for the overlay. Env override, else one cached file read.
+
+    The file is re-read only when its mtime changes, and only once per call
+    (not once per frontier dot).
+    """
+    env = os.environ if environ is None else environ
+    override = str(env.get(MAP_OVERLAY_BRAIN_ENV, "")).strip()
+    if override:
+        return override
+    brain_path = SELECTED_BRAIN_PATH if path is None else path
+    try:
+        mtime_ns = os.stat(brain_path).st_mtime_ns
+    except OSError:
+        _SELECTED_BRAIN_CACHE.pop(brain_path, None)
+        return ""
+    cached = _SELECTED_BRAIN_CACHE.get(brain_path)
+    if cached is not None and cached[0] == mtime_ns:
+        return cached[1]
+    try:
+        with open(brain_path, encoding="utf-8") as fh:
+            value = fh.read().strip()
+    except (OSError, UnicodeError):
+        return ""
+    _SELECTED_BRAIN_CACHE[brain_path] = (mtime_ns, value)
+    return value
+
+
+def is_pending_choice_pick(score: int, *, visited: bool, fully_explored: bool) -> bool:
+    """Score 5 is the pick, and only while that frontier is still the goal."""
+    return int(score) == CHOICE_PICK_SCORE and not visited and not fully_explored
 
 
 def openness_label_text(score: int) -> str | None:
@@ -33,6 +98,52 @@ def openness_label_text(score: int) -> str | None:
     if score == NOT_RATED:
         return None
     return str(int(score))
+
+
+def paint_frontier_openness(
+    image: np.ndarray,
+    origin: tuple[int, int],
+    *,
+    score: int,
+    visited: bool,
+    fully_explored: bool,
+    is_current: bool,
+    choice_encoding: bool,
+    radius: int,
+    label_color: tuple[int, int, int] = (255, 0, 255),
+) -> None:
+    """Dot, optional choice-pick star, current ring, and 0–5 label.
+
+    Choice brains draw no numeric labels. The pending pick (score 5, not yet
+    visited or fully explored) gets a star in COLOR_CHOICE_PICK. The orange
+    current-node ring is drawn after the star so it stays intact.
+    """
+    px, py = origin
+    dot_color = frontier_dot_bgr(visited=visited, dead=fully_explored)
+    cv2.circle(image, (px, py), radius, dot_color, -1)
+    if choice_encoding and is_pending_choice_pick(
+        score, visited=visited, fully_explored=fully_explored
+    ):
+        cv2.drawMarker(
+            image,
+            (px, py),
+            COLOR_CHOICE_PICK,
+            markerType=cv2.MARKER_STAR,
+            markerSize=max(radius * 2 + 12, 12),
+            thickness=2,
+            line_type=cv2.LINE_8,
+        )
+    if is_current:
+        cv2.circle(image, (px, py), radius + 2, COLOR_CURRENT_RING, 1)
+    if choice_encoding:
+        return
+    label = openness_label_text(int(score))
+    if label is None:
+        return
+    tx, ty = px - 4, py - radius - 4
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    cv2.putText(image, label, (tx, ty), font, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
+    cv2.putText(image, label, (tx, ty), font, 0.55, label_color, 1, cv2.LINE_AA)
 
 
 def frontier_dot_bgr(*, visited: bool, dead: bool) -> tuple[int, int, int]:
@@ -197,9 +308,10 @@ class MapRenderNode(Node):
             col = w - 1 - col
             return col, row
 
-        font = cv2.FONT_HERSHEY_SIMPLEX
         current_id = self.tree_msg.current_node_id if self.tree_msg else 0
         if self.tree_msg and self.tree_msg.nodes:
+            # One cached brain-id read per frame, not once per frontier dot.
+            choice_encoding = uses_choice_score_encoding(read_selected_brain_id())
             by_id = {int(n.id): n for n in self.tree_msg.nodes}
             tree_edge_color = (0, 200, 0)  # thin green parent→child
             for node in self.tree_msg.nodes:
@@ -213,18 +325,18 @@ class MapRenderNode(Node):
                 cv2.line(color, p0, p1, tree_edge_color, 1, cv2.LINE_AA)
             for node in self.tree_msg.nodes:
                 px, py = world_to_flipped_pixel(node.position.x, node.position.y)
-                visited = bool(getattr(node, "visited", False))
-                dead = bool(node.fully_explored)
-                dot_color = frontier_dot_bgr(visited=visited, dead=dead)
                 radius = current_node_radius if node.id == current_id else node_radius
-                cv2.circle(color, (px, py), radius, dot_color, -1)
-                if node.id == current_id:
-                    cv2.circle(color, (px, py), radius + 2, COLOR_CURRENT_RING, 1)
-                label = openness_label_text(int(node.openness_score))
-                if label is not None:
-                    tx, ty = px - 4, py - radius - 4
-                    cv2.putText(color, label, (tx, ty), font, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
-                    cv2.putText(color, label, (tx, ty), font, 0.55, label_color, 1, cv2.LINE_AA)
+                paint_frontier_openness(
+                    color,
+                    (px, py),
+                    score=int(node.openness_score),
+                    visited=bool(getattr(node, "visited", False)),
+                    fully_explored=bool(node.fully_explored),
+                    is_current=node.id == current_id,
+                    choice_encoding=choice_encoding,
+                    radius=radius,
+                    label_color=label_color,
+                )
 
         if len(self.trajectory) > 1:
             pixel_points = [world_to_flipped_pixel(pos["x"], pos["y"]) for pos, _yaw in self.trajectory]
