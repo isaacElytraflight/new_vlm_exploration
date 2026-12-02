@@ -174,6 +174,20 @@ host, not in the repo. `~/glg_logs/run_until50_gemini.sh` sources that file and
 the orchestrator passes the variable into the episode by name. The legacy REST
 client remains available as `VLM_BACKEND=gemini_rest`.
 
+`VLM_BACKEND=gemini_decision` uses Gemini Decision 1 (`gemini-decision-1` by
+default, `VLM_GEMINI_DECISION_MODEL`). It is a calibrated classifier, not a
+generative VLM: one forward pass, no reasoning text, and no thinking tokens.
+The frontier-choice prompt, map, camera views, and session history are the
+same; the model returns probabilities over the numbered frontiers and the
+node logs the winning number. Related env: `VLM_GEMINI_DECISION_TIMEOUT_S`
+(default 60), `VLM_GEMINI_DECISION_MAX_RETRY_S` (retry budget, default 300),
+`VLM_GEMINI_DECISION_BACKOFF_S` (default 2, capped at 30), and
+`VLM_GEMINI_DECISION_MAX_TRIES` (default 0, budget only). Free tier for
+Decision 1 is 200 requests per minute and 10,000 requests per day. The same
+driver selects it with `BRAIN_BACKEND=gemini_decision` (the default
+`BRAIN_BACKEND=gemini` stays on Gemini 4 Hydrogen). The API key stays in
+`~/.config/gemini.env`.
+
 ## Notes
 
 - Scene datasets live in `sim/data/` on the host (bind-mounted to `/data` in the

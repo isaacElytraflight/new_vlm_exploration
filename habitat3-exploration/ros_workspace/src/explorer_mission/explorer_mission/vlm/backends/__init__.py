@@ -6,6 +6,7 @@ import os
 
 from explorer_mission.vlm.backends.base import VlmBackend
 from explorer_mission.vlm.backends.gemini import GeminiBackend
+from explorer_mission.vlm.backends.gemini_decision import GeminiDecisionBackend
 from explorer_mission.vlm.backends.gemini_genai import GeminiGenaiBackend
 from explorer_mission.vlm.backends.ollama import OllamaBackend
 
@@ -19,8 +20,12 @@ def get_backend() -> VlmBackend:
     if backend == "gemini":
         # google-genai SDK, Gemini 4 (VLM_GEMINI_MODEL, default gemini-4-hydrogen).
         return GeminiGenaiBackend()
+    if backend == "gemini_decision":
+        # Decisions API, Gemini Decision 1 (calibrated choice, no generated text).
+        return GeminiDecisionBackend()
     if backend in {"gemini_rest", "gemini-rest"}:
         return GeminiBackend()  # legacy REST backend (no session history)
     raise ValueError(
-        f"Unknown VLM_BACKEND={backend!r}. Expected 'local' (default), 'gemini' or 'gemini_rest'."
+        f"Unknown VLM_BACKEND={backend!r}. Expected 'local' (default), 'gemini', "
+        "'gemini_decision' or 'gemini_rest'."
     )

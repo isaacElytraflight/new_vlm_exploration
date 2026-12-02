@@ -12,8 +12,8 @@ import time
 
 # google-genai needs newer typing_extensions/pydantic than the ROS system python
 # ships; they live in an isolated dir that is put first on sys.path only when the
-# Gemini backend is selected, before anything imports typing_extensions.
-if os.getenv("VLM_BACKEND", "").strip().lower() == "gemini":
+# Gemini or Gemini Decision backend is selected, before anything imports typing_extensions.
+if os.getenv("VLM_BACKEND", "").strip().lower() in {"gemini", "gemini_decision"}:
     _libs = os.getenv("VLM_GENAI_LIBS", "/opt/vlm_genai_libs")
     if os.path.isdir(_libs) and _libs not in sys.path:
         sys.path.insert(0, _libs)
@@ -310,6 +310,13 @@ def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
             "thinking_tokens": usage.get("thinking_tokens", 0),
             "retries": getattr(node._backend, "last_retries", 0),
         })
+    decision = getattr(node._backend, "last_decision", None)
+    if isinstance(decision, dict) and "probabilities" in decision and "confidence" in decision:
+        # Decision 1 only. Other backends have no last_decision, so their records
+        # stay as they were (no probabilities / confidence keys).
+        probs = decision.get("probabilities") or {}
+        record["probabilities"] = [round(float(probs.get(i, 0.0)), 4) for i in range(1, n + 1)]
+        record["confidence"] = float(decision["confidence"])
     dump_n = int(os.getenv("VLM_CHOICE_DUMP_FIRST", "3"))
     if node._decisions <= dump_n:
         try:

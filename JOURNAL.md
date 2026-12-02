@@ -6,6 +6,14 @@ Add a new dated section at the top when you work on this repo.
 
 ---
 
+## 2026-12-01 — Gemini Decision 1 backend `VLM_BACKEND=gemini_decision`
+
+**Branch:** `feature/global-local-gridmap` (left uncommitted).
+
+**What changed:** `GeminiDecisionBackend` calls the Decisions API (`gemini-decision-1`). Decision 1 is a calibrated classifier: one forward pass, no reasoning text, no thinking tokens. The frontier-choice prompt, images, and history are unchanged; the reply is the winning frontier number. Option ids are zero-padded `f01`..`fNN` so ties keep numeric order. One candidate skips the API. Retries use a wall-clock budget (`VLM_GEMINI_DECISION_MAX_RETRY_S`, default 300s) with backoff capped at 30s; the SDK retry is `attempts=1`. Choice logs gain `probabilities` and `confidence` only when the backend exposes `last_decision`. `BRAIN_BACKEND=gemini_decision` on `~/glg_logs/run_until50_gemini.sh` selects this path; the default `gemini` driver is unchanged. Free tier is 200 RPM and 10,000 RPD. No live API call and no sim run in this change. The key file was not read.
+
+---
+
 ## 2026-12-01 — Gemini 4 Hydrogen backend for `vlm_frontier_choice_norad`
 
 **Branch:** `feature/global-local-gridmap` (left uncommitted).

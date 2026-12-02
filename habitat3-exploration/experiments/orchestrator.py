@@ -44,6 +44,11 @@ EPISODE_ENV_PASSTHROUGH = (
     "VLM_GEMINI_TIMEOUT_S",
     "VLM_GEMINI_MAX_TRIES",
     "VLM_GEMINI_STRUCTURED",
+    "VLM_GEMINI_DECISION_MODEL",
+    "VLM_GEMINI_DECISION_TIMEOUT_S",
+    "VLM_GEMINI_DECISION_MAX_RETRY_S",
+    "VLM_GEMINI_DECISION_BACKOFF_S",
+    "VLM_GEMINI_DECISION_MAX_TRIES",
 )
 
 
@@ -54,7 +59,9 @@ def gemini_key_passthrough() -> bool:
     on the docker command line (`-e GEMINI_API_KEY`).
     """
     backend = os.environ.get("VLM_BACKEND", "").strip().lower()
-    return backend == "gemini" and bool(os.environ.get("GEMINI_API_KEY", "").strip())
+    return backend in {"gemini", "gemini_decision"} and bool(
+        os.environ.get("GEMINI_API_KEY", "").strip()
+    )
 
 
 def docker_exec_argv(container: str, script: str) -> list[str]:
