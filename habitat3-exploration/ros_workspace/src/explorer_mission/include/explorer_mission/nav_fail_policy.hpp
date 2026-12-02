@@ -91,6 +91,20 @@ enum class DegenerateStartAction : uint8_t
 DegenerateStartAction decideDegenerateStart(
   int steps, size_t kept, int retries_done, int max_retries);
 
+/// Nav-fail start_ok threshold. Split mode must clear the prudent footprint
+/// (global radius + one cell), not merely the 0.12 m wedge. Non-split keeps
+/// `wedge_m`. Non-positive cell size falls back to 0.05 m.
+double startOkClearanceThresholdM(
+  bool split, double wedge_m, double global_radius_m, double cell_m);
+
+/// 2nd and later "inaccessible" verdicts from the same pose are stuck, not dead.
+/// `prior_same_pose_count` is how many inaccessible verdicts were already
+/// recorded within `same_pose_m` of this one (0 = first at this pose).
+bool shouldDowngradeRepeatedInaccessible(
+  int prior_same_pose_count,
+  double distance_from_prior_m,
+  double same_pose_m);
+
 /// When thrash + return-to-prior fails: never end the episode here — mark the
 /// NEW frontier dead and continue. Alternate sanctuaries are best-effort only.
 /// (Ablation seed0: nearPose short-circuit + terminate left 17 live frontiers.)

@@ -1554,6 +1554,44 @@ private:
       goal_x, goal_y, cfg, planOptions());
   }
 
+  /// Prudent lattice on /grid_map, then (split + optimistic) the deflated
+  /// local-overlay plan. Shared by navigateSplit and the inaccessible check.
+  explorer_mission::DiscretePlanResult planGlobalChain(
+    const nav_msgs::msg::OccupancyGrid & grid,
+    double goal_x, double goal_y, bool * optimistic_used)
+  {
+    if (optimistic_used != nullptr) {
+      *optimistic_used = false;
+    }
+    auto gp = planLattice(grid, goal_x, goal_y);
+    if (gp.ok || !(gridmap_split_ && split_optimistic_global_)) {
+      return gp;
+    }
+    nav_msgs::msg::OccupancyGrid local;
+    bool have_local = false;
+    {
+      std::lock_guard<std::mutex> lock(grid_mutex_);
+      if (have_local_grid_) {
+        local = latest_local_grid_;
+        have_local = true;
+      }
+    }
+    const auto merged = have_local
+      ? explorer_mission::overlayLocalOnGlobal(grid, local) : grid;
+    auto cfg = makeDiscreteNavConfig();
+    cfg.robot_radius_m = split_recovery_radius_m_;
+    auto opt = planOptions();
+    opt.stamp_traversed_free = true;
+    opt.traversed_xy = traversed_xy_;
+    gp = explorer_mission::planWithFallbacks(
+      merged, current_pos_.x, current_pos_.y, current_yaw_deg_,
+      goal_x, goal_y, cfg, opt);
+    if (gp.ok && optimistic_used != nullptr) {
+      *optimistic_used = true;
+    }
+    return gp;
+  }
+
   double globalRadiusM() const
   {
     return split_global_radius_m_ > 0.0 ? split_global_radius_m_ : discrete_robot_radius_m_;
@@ -1662,36 +1700,14 @@ private:
       }
       grid = latest_grid_;
     }
-    auto gp = planLattice(grid, goal_x, goal_y);
     bool optimistic = false;
-    if (!gp.ok && split_optimistic_global_) {
-      nav_msgs::msg::OccupancyGrid local;
-      bool have_local = false;
-      {
-        std::lock_guard<std::mutex> lock(grid_mutex_);
-        if (have_local_grid_) {
-          local = latest_local_grid_;
-          have_local = true;
-        }
-      }
-      const auto merged = have_local
-        ? explorer_mission::overlayLocalOnGlobal(grid, local) : grid;
-      auto cfg = makeDiscreteNavConfig();
-      cfg.robot_radius_m = split_recovery_radius_m_;
-      auto opt = planOptions();
-      opt.stamp_traversed_free = true;
-      opt.traversed_xy = traversed_xy_;
-      gp = explorer_mission::planWithFallbacks(
-        merged, current_pos_.x, current_pos_.y, current_yaw_deg_,
-        goal_x, goal_y, cfg, opt);
-      if (gp.ok) {
-        optimistic = true;
-        ++split_optimistic_plans_;
-        RCLCPP_WARN(
-          get_logger(),
-          "Split: prudent global plan failed; optimistic (r=%.2f, local overlay) plan ok "
-          "-> (%.2f, %.2f)", split_recovery_radius_m_, goal_x, goal_y);
-      }
+    auto gp = planGlobalChain(grid, goal_x, goal_y, &optimistic);
+    if (optimistic) {
+      ++split_optimistic_plans_;
+      RCLCPP_WARN(
+        get_logger(),
+        "Split: prudent global plan failed; optimistic (r=%.2f, local overlay) plan ok "
+        "-> (%.2f, %.2f)", split_recovery_radius_m_, goal_x, goal_y);
     }
     if (!gp.ok) {
       RCLCPP_WARN(
@@ -1832,8 +1848,11 @@ private:
           grid = latest_grid_;
         }
       }
-      new_goal_plan_ok = !grid.data.empty() &&
-        planLattice(grid, goal_pos.x, goal_pos.y).ok;
+      if (!grid.data.empty()) {
+        bool optimistic = false;
+        new_goal_plan_ok = planGlobalChain(
+          grid, goal_pos.x, goal_pos.y, &optimistic).ok;
+      }
       if (!new_goal_plan_ok) {
         new_plan_code = explorer_mission::kComputePathNoValidPath;
         new_plan_err = grid.data.empty()
@@ -1846,8 +1865,17 @@ private:
       explorer_mission::isDefinitiveGoalUnreachable(new_plan_code);
 
     const double start_clearance = currentClearanceM();
+    double cell_m = 0.05;
+    {
+      std::lock_guard<std::mutex> lock(grid_mutex_);
+      if (have_grid_ && latest_grid_.info.resolution > 0.0) {
+        cell_m = latest_grid_.info.resolution;
+      }
+    }
+    const double start_thresh = explorer_mission::startOkClearanceThresholdM(
+      gridmap_split_, unstick_min_clearance_m_, globalRadiusM(), cell_m);
     const bool start_ok = explorer_mission::isStartClearanceOk(
-      start_clearance, unstick_min_clearance_m_);
+      start_clearance, start_thresh);
 
     RCLCPP_WARN(
       get_logger(),
@@ -1861,9 +1889,36 @@ private:
       static_cast<int>(prior_plan_ok), prior_id,
       start_clearance, static_cast<int>(start_ok));
 
-    const auto fail_class = explorer_mission::classifyNewGoalNavFailure(
+    auto fail_class = explorer_mission::classifyNewGoalNavFailure(
       prior_known, prior_plan_ok, new_goal_plan_ok, new_unreachable_definitive,
       start_ok, nav_substantive);
+    if (fail_class == explorer_mission::NewGoalFailClass::kInaccessible) {
+      const double dist = have_inaccessible_pose_
+        ? std::hypot(
+            static_cast<double>(current_pos_.x - last_inaccessible_xy_.x),
+            static_cast<double>(current_pos_.y - last_inaccessible_xy_.y))
+        : std::numeric_limits<double>::infinity();
+      const bool downgrade = explorer_mission::shouldDowngradeRepeatedInaccessible(
+        inaccessible_same_pose_count_, dist, 0.10);
+      if (!have_inaccessible_pose_ || !(dist <= 0.10)) {
+        inaccessible_same_pose_count_ = 1;
+        last_inaccessible_xy_ = current_pos_;
+        have_inaccessible_pose_ = true;
+      } else {
+        ++inaccessible_same_pose_count_;
+      }
+      if (downgrade) {
+        fail_class = explorer_mission::NewGoalFailClass::kStuck;
+        RCLCPP_WARN(
+          get_logger(),
+          "Repeated inaccessible verdict %.3f m from the previous one — "
+          "treating as stuck",
+          dist);
+      }
+    } else {
+      inaccessible_same_pose_count_ = 0;
+      have_inaccessible_pose_ = false;
+    }
     const std::string fail_class_s =
       explorer_mission::newGoalFailClassCStr(fail_class);
 
@@ -2496,6 +2551,9 @@ private:
   int frontiers_killed_{0};
   int frontiers_soft_skipped_{0};
   int inaccessible_verdicts_{0};
+  int inaccessible_same_pose_count_{0};
+  bool have_inaccessible_pose_{false};
+  cv::Point2f last_inaccessible_xy_{0.0f, 0.0f};
   std::chrono::steady_clock::time_point episode_t0_{std::chrono::steady_clock::now()};
   std::string local_grid_topic_{"/local_grid_map"};
   double split_global_radius_m_{-1.0};

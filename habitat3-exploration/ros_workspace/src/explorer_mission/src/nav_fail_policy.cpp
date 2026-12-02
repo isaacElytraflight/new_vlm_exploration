@@ -94,6 +94,32 @@ DegenerateStartAction decideDegenerateStart(
   return DegenerateStartAction::kExhausted;
 }
 
+double startOkClearanceThresholdM(
+  bool split, double wedge_m, double global_radius_m, double cell_m)
+{
+  if (!split) {
+    return wedge_m;
+  }
+  const double cell = (std::isfinite(cell_m) && cell_m > 0.0) ? cell_m : 0.05;
+  const double radius = std::isfinite(global_radius_m) ? global_radius_m : 0.0;
+  const double wedge = std::isfinite(wedge_m) ? wedge_m : 0.0;
+  return std::max(wedge, radius + cell);
+}
+
+bool shouldDowngradeRepeatedInaccessible(
+  int prior_same_pose_count,
+  double distance_from_prior_m,
+  double same_pose_m)
+{
+  if (!(same_pose_m >= 0.0) || !std::isfinite(same_pose_m)) {
+    return false;
+  }
+  if (!std::isfinite(distance_from_prior_m) || !(distance_from_prior_m <= same_pose_m)) {
+    return false;
+  }
+  return prior_same_pose_count >= 1;
+}
+
 bool shouldTerminateAfterReturnToPriorFailed(bool /*have_alternate_sanctuary*/)
 {
   return false;

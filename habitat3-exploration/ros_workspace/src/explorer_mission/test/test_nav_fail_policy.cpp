@@ -24,6 +24,8 @@ using explorer_mission::shouldSoftSkipWedgedGoal;
 using explorer_mission::shouldAcceptBrainComplete;
 using explorer_mission::DegenerateStartAction;
 using explorer_mission::decideDegenerateStart;
+using explorer_mission::startOkClearanceThresholdM;
+using explorer_mission::shouldDowngradeRepeatedInaccessible;
 using explorer_mission::kMaxWedgedKeepLivePerGoal;
 using explorer_mission::Pose2d;
 using explorer_mission::kDefaultStuckRetreatM;
@@ -217,6 +219,37 @@ TEST(DegenerateStart, MovedOrKeptFrontiersIsNotDegenerate_Negative)
   EXPECT_EQ(decideDegenerateStart(1, 0, 0, 3), DegenerateStartAction::kNotDegenerate);
   EXPECT_EQ(decideDegenerateStart(0, 4, 0, 3), DegenerateStartAction::kNotDegenerate);
   EXPECT_EQ(decideDegenerateStart(2, 3, 0, 3), DegenerateStartAction::kNotDegenerate);
+}
+
+TEST(StartOkThreshold, SplitUsesFootprintPlusCell_Positive)
+{
+  // Prudent radius 0.20 m + 0.05 m cell. A 0.16 m pose can pass the 0.12 m
+  // wedge and still have no lattice path.
+  EXPECT_NEAR(startOkClearanceThresholdM(true, 0.12, 0.20, 0.05), 0.25, 1e-9);
+  EXPECT_FALSE(isStartClearanceOk(0.16, startOkClearanceThresholdM(true, 0.12, 0.20, 0.05)));
+  EXPECT_TRUE(isStartClearanceOk(0.26, startOkClearanceThresholdM(true, 0.12, 0.20, 0.05)));
+  EXPECT_NEAR(startOkClearanceThresholdM(true, 0.12, 0.20, 0.0), 0.25, 1e-9);
+}
+
+TEST(StartOkThreshold, NonSplitKeepsWedge_Negative)
+{
+  EXPECT_NEAR(startOkClearanceThresholdM(false, 0.12, 0.20, 0.05), 0.12, 1e-9);
+  EXPECT_TRUE(isStartClearanceOk(0.16, startOkClearanceThresholdM(false, kWedgeClearanceM, 0.20, 0.05)));
+}
+
+TEST(RepeatedInaccessible, SecondVerdictAtSamePoseIsStuck_Positive)
+{
+  EXPECT_TRUE(shouldDowngradeRepeatedInaccessible(1, 0.05, 0.10));
+  EXPECT_TRUE(shouldDowngradeRepeatedInaccessible(2, 0.0, 0.10));
+  EXPECT_TRUE(shouldDowngradeRepeatedInaccessible(1, 0.10, 0.10));
+}
+
+TEST(RepeatedInaccessible, FirstOrMovedPoseStaysInaccessible_Negative)
+{
+  EXPECT_FALSE(shouldDowngradeRepeatedInaccessible(0, 0.0, 0.10));
+  EXPECT_FALSE(shouldDowngradeRepeatedInaccessible(1, 0.11, 0.10));
+  EXPECT_FALSE(shouldDowngradeRepeatedInaccessible(
+    1, std::numeric_limits<double>::infinity(), 0.10));
 }
 
 TEST(TerminationReason, UnknownString_Negative)
