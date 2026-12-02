@@ -120,6 +120,12 @@ bool shouldDowngradeRepeatedInaccessible(
   return prior_same_pose_count >= 1;
 }
 
+bool shouldRedetectBeforeComplete(
+  int kills_since_detect, int redetects_done, int max_redetects)
+{
+  return kills_since_detect > 0 && redetects_done < max_redetects;
+}
+
 bool shouldTerminateAfterReturnToPriorFailed(bool /*have_alternate_sanctuary*/)
 {
   return false;

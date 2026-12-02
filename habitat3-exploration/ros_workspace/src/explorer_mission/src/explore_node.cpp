@@ -114,6 +114,8 @@ public:
     step_budget_ = declare_parameter<int>("step_budget", 0);
     initial_scan_retries_ = declare_parameter<int>("initial_scan_retries", 3);
     degenerate_start_retries_ = declare_parameter<int>("degenerate_start_retries", 3);
+    max_redetect_before_complete_ = declare_parameter<int>(
+      "max_redetect_before_complete", 3);
     wait_for_start_signal_ = declare_parameter<bool>("wait_for_start_signal", false);
     start_signal_timeout_s_ = declare_parameter<double>("start_signal_timeout_s", 300.0);
     start_srv_ = create_service<std_srvs::srv::Trigger>(
@@ -449,6 +451,20 @@ public:
               explorer_mission::TerminationReason::kDegenerateStart));
           break;
         }
+        if (explorer_mission::shouldRedetectBeforeComplete(
+            kills_since_detect_, redetects_without_arrival_,
+            max_redetect_before_complete_))
+        {
+          ++redetects_without_arrival_;
+          RCLCPP_INFO(
+            get_logger(),
+            "Brain complete with %d frontier kills since detect — re-detecting "
+            "(%d/%d) without a rescan",
+            kills_since_detect_, redetects_without_arrival_,
+            max_redetect_before_complete_);
+          scanned_detect_keys_.erase(detect_key);
+          continue;
+        }
         updateRobotPoseFromTf();
         const bool start_ok = explorer_mission::isStartClearanceOk(
           currentClearanceM(), unstick_min_clearance_m_);
@@ -514,12 +530,15 @@ public:
           ++frontiers_soft_skipped_;
         }
         brain_->onNavFailed(decision.goal_id, nav.mark_frontier_dead);
+        ++kills_since_detect_;
         publishTree();
         continue;
       }
 
       const bool already_visited = brain_->isVisited(decision.goal_id);
       brain_->onArrived(decision.goal_id, decision.goal);
+      kills_since_detect_ = 0;
+      redetects_without_arrival_ = 0;
       if (!brain_->usesFrontierTree()) {
         greedy_visited_poses_.push_back(decision.goal);
         greedy_detect_key_ = decision.goal_id;
@@ -877,6 +896,7 @@ private:
       contours.size(), before_dedupe, contours.size(),
       frontier_detection_radius_, frontier_exclusion_radius_);
     last_kept_frontiers_ = contours.size();
+    kills_since_detect_ = 0;
 
     std::vector<explorer_mission::FrontierCandidate> candidates;
     candidates.reserve(contours.size());
@@ -2529,6 +2549,9 @@ private:
   int initial_scan_retries_{3};
   int degenerate_start_retries_{3};
   int degenerate_retries_done_{0};
+  int max_redetect_before_complete_{3};
+  int kills_since_detect_{0};
+  int redetects_without_arrival_{0};
   size_t last_kept_frontiers_{0};
   std::atomic<uint64_t> grid_rx_seq_{0};
   bool wait_for_start_signal_{false};

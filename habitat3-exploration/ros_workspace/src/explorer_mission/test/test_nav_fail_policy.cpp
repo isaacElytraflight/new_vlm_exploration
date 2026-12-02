@@ -26,6 +26,7 @@ using explorer_mission::DegenerateStartAction;
 using explorer_mission::decideDegenerateStart;
 using explorer_mission::startOkClearanceThresholdM;
 using explorer_mission::shouldDowngradeRepeatedInaccessible;
+using explorer_mission::shouldRedetectBeforeComplete;
 using explorer_mission::kMaxWedgedKeepLivePerGoal;
 using explorer_mission::Pose2d;
 using explorer_mission::kDefaultStuckRetreatM;
@@ -242,6 +243,18 @@ TEST(RepeatedInaccessible, SecondVerdictAtSamePoseIsStuck_Positive)
   EXPECT_TRUE(shouldDowngradeRepeatedInaccessible(1, 0.05, 0.10));
   EXPECT_TRUE(shouldDowngradeRepeatedInaccessible(2, 0.0, 0.10));
   EXPECT_TRUE(shouldDowngradeRepeatedInaccessible(1, 0.10, 0.10));
+}
+
+TEST(RedetectBeforeComplete, KillsWithinBudgetRequestAnotherDetect_Positive)
+{
+  EXPECT_TRUE(shouldRedetectBeforeComplete(1, 0, 3));
+  EXPECT_TRUE(shouldRedetectBeforeComplete(5, 2, 3));
+}
+
+TEST(RedetectBeforeComplete, NoKillsOrBudgetSpentDoesNotRedetect_Negative)
+{
+  EXPECT_FALSE(shouldRedetectBeforeComplete(0, 0, 3));
+  EXPECT_FALSE(shouldRedetectBeforeComplete(4, 3, 3));
 }
 
 TEST(RepeatedInaccessible, FirstOrMovedPoseStaysInaccessible_Negative)

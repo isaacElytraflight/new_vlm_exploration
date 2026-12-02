@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -781,6 +782,59 @@ TEST(GreedyNearestBrain, ClearanceWeightPrefersOpenFrontier_Positive)
     explorer_mission::BrainContext{cv::Point2f(0.f, 0.f)});
   EXPECT_EQ(decision.goal_id, 2u);
   EXPECT_EQ(decision.detail, "greedy clearance-aware");
+}
+
+TEST(VlmFrontierChoiceNorad, ReoffersRemainderAfterCappedFailures_Positive)
+{
+  explorer_mission::ExplorationBrainConfig cfg;
+  cfg.choice_max_frontiers = 5;
+  cfg.choice_blacklist_radius_m = 0.15f;
+  const std::unique_ptr<explorer_mission::ExplorationBrain> brain =
+    explorer_mission::createExplorationBrain("vlm_frontier_choice_norad", cfg);
+  ASSERT_NE(brain, nullptr);
+  brain->onEpisodeStart(cv::Point2f(0.f, 0.f));
+  brain->setRobotPose(cv::Point2f(0.f, 0.f));
+  std::vector<explorer_mission::FrontierCandidate> fronts;
+  for (uint32_t i = 1; i <= 8; ++i) {
+    explorer_mission::FrontierCandidate c;
+    c.id = i;
+    c.position = cv::Point2f(static_cast<float>(i) * 2.f, 0.f);
+    fronts.push_back(c);
+  }
+  brain->onFrontiersDetected(fronts);
+  auto live = brain->liveFrontierIds();
+  ASSERT_EQ(live.size(), 5u);
+  for (uint32_t id : live) {
+    brain->onNavFailed(id, true);
+  }
+  brain->setRobotPose(cv::Point2f(0.f, 0.f));
+  brain->onFrontiersDetected(fronts);
+  live = brain->liveFrontierIds();
+  std::sort(live.begin(), live.end());
+  EXPECT_EQ(live, (std::vector<uint32_t>{6u, 7u, 8u}));
+}
+
+TEST(VlmFrontierChoiceNorad, CapStaysOnNearestFiveWithoutFailures_Negative)
+{
+  explorer_mission::ExplorationBrainConfig cfg;
+  cfg.choice_max_frontiers = 5;
+  const std::unique_ptr<explorer_mission::ExplorationBrain> brain =
+    explorer_mission::createExplorationBrain("vlm_frontier_choice_norad", cfg);
+  ASSERT_NE(brain, nullptr);
+  brain->onEpisodeStart(cv::Point2f(0.f, 0.f));
+  brain->setRobotPose(cv::Point2f(0.f, 0.f));
+  std::vector<explorer_mission::FrontierCandidate> fronts;
+  for (uint32_t i = 1; i <= 8; ++i) {
+    explorer_mission::FrontierCandidate c;
+    c.id = i;
+    c.position = cv::Point2f(static_cast<float>(i) * 2.f, 0.f);
+    fronts.push_back(c);
+  }
+  brain->onFrontiersDetected(fronts);
+  brain->onFrontiersDetected(fronts);
+  auto live = brain->liveFrontierIds();
+  std::sort(live.begin(), live.end());
+  EXPECT_EQ(live, (std::vector<uint32_t>{1u, 2u, 3u, 4u, 5u}));
 }
 
 TEST(GreedyNearestBrain, ClearanceFloorSkipsTightFrontier_Negative)

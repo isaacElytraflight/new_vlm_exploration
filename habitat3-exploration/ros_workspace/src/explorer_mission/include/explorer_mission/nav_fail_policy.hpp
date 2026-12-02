@@ -105,6 +105,11 @@ bool shouldDowngradeRepeatedInaccessible(
   double distance_from_prior_m,
   double same_pose_m);
 
+/// Re-run detection before accepting kComplete when frontiers were killed or
+/// soft-skipped since the last detect, up to `max_redetects` times.
+bool shouldRedetectBeforeComplete(
+  int kills_since_detect, int redetects_done, int max_redetects);
+
 /// When thrash + return-to-prior fails: never end the episode here — mark the
 /// NEW frontier dead and continue. Alternate sanctuaries are best-effort only.
 /// (Ablation seed0: nearPose short-circuit + terminate left 17 live frontiers.)
