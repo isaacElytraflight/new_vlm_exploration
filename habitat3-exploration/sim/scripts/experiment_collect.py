@@ -7,6 +7,7 @@ get_coverage_stats via Habitat IPC.
 
 Usage (in container):
   python3 /workspace/scripts/experiment_collect.py --timeout-s 7200 \\
+      --success-coverage 0.80 --plateau-stop-s 120 --plateau-eps 0.002 \\
       --output /data/experiments/run_metrics.json
 """
 
@@ -48,6 +49,37 @@ def _read_spawn_record(path: Path | None = None) -> Optional[Dict[str, Any]]:
     return data
 
 
+_EXPERIMENT_IMPORTS: Optional[Dict[str, Any]] = None
+
+
+def _experiment_imports() -> Dict[str, Any]:
+    """experiments/ is mounted at /workspace/experiments; PYTHONPATH may omit it."""
+    global _EXPERIMENT_IMPORTS
+    if _EXPERIMENT_IMPORTS is not None:
+        return _EXPERIMENT_IMPORTS
+    try:
+        from experiments.antistuck import antistuck_csv_row, load_antistuck_summary, render_antistuck_csv
+        from experiments.collector_timing import collector_lag_s, coverage_samples_distance_m
+        from experiments.final_label import final_label
+        from experiments.plateau import PlateauTracker
+    except ImportError:
+        sys.path.insert(0, "/workspace")
+        from experiments.antistuck import antistuck_csv_row, load_antistuck_summary, render_antistuck_csv
+        from experiments.collector_timing import collector_lag_s, coverage_samples_distance_m
+        from experiments.final_label import final_label
+        from experiments.plateau import PlateauTracker
+    _EXPERIMENT_IMPORTS = {
+        "antistuck_csv_row": antistuck_csv_row,
+        "load_antistuck_summary": load_antistuck_summary,
+        "render_antistuck_csv": render_antistuck_csv,
+        "collector_lag_s": collector_lag_s,
+        "coverage_samples_distance_m": coverage_samples_distance_m,
+        "final_label": final_label,
+        "PlateauTracker": PlateauTracker,
+    }
+    return _EXPERIMENT_IMPORTS
+
+
 def write_episode_progress(path: Path | None, *, phase: str, detail: str) -> None:
     if path is None:
         return
@@ -71,10 +103,20 @@ class ExperimentCollector(Node):
         sample_hz: float,
         progress_file: Path | None = None,
         trigger_start: bool = False,
+        success_coverage: float = 0.80,
+        plateau_stop_s: float = 120.0,
+        plateau_eps: float = 0.002,
     ) -> None:
         super().__init__("experiment_collect")
         self._timeout_s = float(timeout_s)
         self._sample_period = 1.0 / max(0.1, float(sample_hz))
+        self._success_coverage = float(success_coverage)
+        self._stop_cause: Optional[str] = None
+        self._plateau = _experiment_imports()["PlateauTracker"](
+            success_coverage=self._success_coverage,
+            plateau_eps=float(plateau_eps),
+            plateau_stop_s=float(plateau_stop_s),
+        )
         self._started_mono = time.monotonic()
         self._started_at = utc_now_iso()
         self._progress_file = progress_file
@@ -152,6 +194,7 @@ class ExperimentCollector(Node):
         self._latest_cov = cov
         t_s = now - self._started_mono
         self._coverage_samples.append([t_s, meters, cov])
+        self._plateau.observe(t_s, cov)
 
     def _maybe_write_progress(self) -> None:
         now = time.monotonic()
@@ -170,6 +213,10 @@ class ExperimentCollector(Node):
             self._maybe_write_progress()
             elapsed = time.monotonic() - self._started_mono
             if self._complete:
+                return self._build_payload(status="completed", elapsed=elapsed)
+            if self._plateau.should_stop(elapsed):
+                self._stop_cause = "coverage_plateau"
+                self._detail = self._plateau.detail(elapsed)
                 return self._build_payload(status="completed", elapsed=elapsed)
             if elapsed >= self._timeout_s:
                 return self._build_payload(
@@ -205,40 +252,69 @@ class ExperimentCollector(Node):
         summary_path = Path("/tmp/antistuck_summary.json")
         summary_text = ""
         # explore_node writes the summary right before publishing the terminal
-        # status; allow a short grace period in case we got here first.
-        for _attempt in range(10):
+        # status. A plateau stop does not wait: the node is still running.
+        attempts = 10 if self._complete else 1
+        for attempt in range(attempts):
             try:
                 summary_text = summary_path.read_text(encoding="utf-8")
             except OSError:
                 summary_text = ""
-            if summary_text.strip():
+            if summary_text.strip() or attempt + 1 == attempts:
                 break
             time.sleep(0.3)
-        # Local import: collector runs from sim/scripts, experiments is on the repo path
-        # only when the host orchestrator launches it inside the container with PYTHONPATH.
-        try:
-            from experiments.antistuck import antistuck_csv_row, load_antistuck_summary, render_antistuck_csv
-            from experiments.collector_timing import collector_lag_s, coverage_samples_distance_m
-        except ImportError:
-            sys.path.insert(0, "/workspace")
-            from experiments.antistuck import antistuck_csv_row, load_antistuck_summary, render_antistuck_csv
-            from experiments.collector_timing import collector_lag_s, coverage_samples_distance_m
-        summary = load_antistuck_summary(summary_text)
+        tools = _experiment_imports()
+        summary = tools["load_antistuck_summary"](summary_text)
         try:
             explore_summary_raw = json.loads(summary_text) if summary_text.strip() else {}
         except json.JSONDecodeError:
             explore_summary_raw = {}
-        reason = self._termination_reason or (
-            "timeout" if status == "timeout" else ("unknown" if status != "completed" else "success")
-        )
+        node_reason = str(self._termination_reason or "")
         if summary.get("termination_reason"):
-            reason = str(summary["termination_reason"]) or reason
-        csv_row = antistuck_csv_row(summary, final_coverage=float(final_cov), termination_reason=reason)
-        self._antistuck_csv = render_antistuck_csv(csv_row)
+            node_reason = str(summary["termination_reason"]) or node_reason
+        if not node_reason:
+            if self._stop_cause == "coverage_plateau":
+                node_reason = ""
+            elif status == "timeout":
+                node_reason = "timeout"
+            elif status != "completed":
+                node_reason = "unknown"
+            else:
+                # Older explore builds complete without a reason. That was success.
+                node_reason = "success"
+        raw_status = status
+        status, reason = tools["final_label"](
+            node_reason,
+            raw_status,
+            float(final_cov),
+            float(self._distance_m),
+            float(self._success_coverage),
+        )
+        timed_out = raw_status == "timeout" and status == "completed"
+        # Snapshot plateau is success even if the privileged ratio sits a hair under
+        # the bar. A coverage-stats failure has already turned this into an error;
+        # that status stays an error.
+        if (
+            self._stop_cause == "coverage_plateau"
+            and status != "error"
+            and float(self._distance_m) > 0.0
+        ):
+            status = "completed"
+            reason = "success"
+            timed_out = False
+        csv_row = tools["antistuck_csv_row"](
+            summary,
+            final_coverage=float(final_cov),
+            termination_reason=reason,
+            node_termination_reason=node_reason,
+        )
+        self._antistuck_csv = tools["render_antistuck_csv"](csv_row)
         return {
             "status": status,
             "error_message": error_message,
             "termination_reason": reason,
+            "node_termination_reason": node_reason,
+            "timed_out": bool(timed_out),
+            "stop_cause": self._stop_cause,
             "false_unreachable_count": csv_row["false_unreachable_count"],
             "stuck_events": csv_row["stuck_events"],
             "recovery_success": csv_row["recovery_success"],
@@ -259,12 +335,14 @@ class ExperimentCollector(Node):
             "trajectory": self._trajectory,
             "start_signal_sent": bool(self._start_signal_sent),
             "collector_lag_s": (
-                collector_lag_s(explore_summary_raw.get("episode_wall_s"), elapsed)
+                tools["collector_lag_s"](explore_summary_raw.get("episode_wall_s"), elapsed)
                 if isinstance(explore_summary_raw, dict)
                 and "episode_wall_s" in explore_summary_raw
                 else None
             ),
-            "coverage_samples_distance_m": coverage_samples_distance_m(self._coverage_samples),
+            "coverage_samples_distance_m": tools["coverage_samples_distance_m"](self._coverage_samples),
+            "coverage_bar_reached_t_s": self._plateau.coverage_bar_reached_t_s,
+            "coverage_peak_t_s": self._plateau.coverage_peak_t_s,
         }
 
     def arm_start_handshake(self, *, ready_timeout_s: float = 60.0) -> None:
@@ -286,6 +364,8 @@ class ExperimentCollector(Node):
         self._trajectory = []
         self._coverage_samples = []
         self._last_sample_mono = 0.0
+        self._plateau.reset()
+        self._stop_cause = None
         self._started_mono = time.monotonic()
         self._start_signal_sent = self._call_trigger("/exploration/start")
 
@@ -305,6 +385,9 @@ class ExperimentCollector(Node):
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Collect experiment run metrics.")
     parser.add_argument("--timeout-s", type=float, default=7200.0)
+    parser.add_argument("--success-coverage", type=float, default=0.80)
+    parser.add_argument("--plateau-stop-s", type=float, default=120.0)
+    parser.add_argument("--plateau-eps", type=float, default=0.002)
     parser.add_argument("--sample-hz", type=float, default=2.0)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
@@ -328,6 +411,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         sample_hz=args.sample_hz,
         progress_file=args.progress_file,
         trigger_start=args.trigger_start,
+        success_coverage=args.success_coverage,
+        plateau_stop_s=args.plateau_stop_s,
+        plateau_eps=args.plateau_eps,
     )
     try:
         node.arm_start_handshake()

@@ -14,6 +14,7 @@ ANTISTUCK_CSV_COLUMNS = (
     "recovery_success",
     "final_coverage",
     "termination_reason",
+    "node_termination_reason",
 )
 
 
@@ -113,14 +114,18 @@ def antistuck_csv_row(
     *,
     final_coverage: float,
     termination_reason: str,
+    node_termination_reason: str = "",
 ) -> dict[str, Any]:
+    """``termination_reason`` is the coverage label; the node text is appended."""
     reason = str(termination_reason or summary.get("termination_reason") or "")
+    node_reason = str(node_termination_reason or "")
     return {
         "false_unreachable_count": int(summary.get("false_unreachable_count") or 0),
         "stuck_events": int(summary.get("stuck_events") or 0),
         "recovery_success": int(summary.get("recovery_success") or 0),
         "final_coverage": float(final_coverage),
         "termination_reason": reason,
+        "node_termination_reason": node_reason,
     }
 
 

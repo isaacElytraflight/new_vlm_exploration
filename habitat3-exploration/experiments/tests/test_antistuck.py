@@ -73,7 +73,7 @@ def test_csv_row_uses_collector_coverage_positive():
     text = render_antistuck_csv(row)
     assert text.splitlines()[0] == (
         "false_unreachable_count,stuck_events,recovery_success,"
-        "final_coverage,termination_reason"
+        "final_coverage,termination_reason,node_termination_reason"
     )
     assert "4,2,1,0.81,step_budget" in text
 
@@ -87,6 +87,23 @@ def test_new_termination_reasons_pass_through_positive():
         row = antistuck_csv_row(summary, final_coverage=0.2, termination_reason=reason)
         assert row["termination_reason"] == reason
         assert reason in render_antistuck_csv(row)
+
+
+def test_csv_keeps_node_reason_beside_final_label_positive():
+    summary = load_antistuck_summary(
+        '{"false_unreachable_count": 1, "stuck_events": 2, '
+        '"recovery_success": 0, "termination_reason": "stuck"}'
+    )
+    row = antistuck_csv_row(
+        summary,
+        final_coverage=0.901,
+        termination_reason="success",
+        node_termination_reason="stuck",
+    )
+    assert row["termination_reason"] == "success"
+    assert row["node_termination_reason"] == "stuck"
+    text = render_antistuck_csv(row)
+    assert text.splitlines()[1] == "1,2,0,0.901,success,stuck"
 
 
 def test_greedy_stress_matrix_covers_ablation_cells_positive():
