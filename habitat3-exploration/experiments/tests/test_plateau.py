@@ -65,3 +65,57 @@ def test_reset_clears_peak_and_bar_negative():
     assert tracker.coverage_peak_t_s is None
     assert tracker.coverage_bar_reached_t_s is None
     assert tracker.should_stop(10_000.0) is False
+
+
+def test_slow_creep_resets_from_window_anchor_positive():
+    """+0.001 per sample never clears plateau_eps against the running best.
+
+    From 0.79 to 0.85 the cumulative rise from the window anchor does, so the
+    window keeps resetting and the run does not stop.
+    """
+    eps = 0.002
+    step = 0.001
+    assert step <= eps
+    assert 3 * step > eps
+    tracker = PlateauTracker(success_coverage=0.80, plateau_eps=eps, plateau_stop_s=120.0)
+    for i in range(0, 61):
+        t = i * 10.0
+        cov = (790 + i) / 1000.0
+        tracker.observe(t, cov)
+        assert tracker.should_stop(t) is False
+        if i == 22:
+            # 120 s after the bar (t=100). A best-relative window would already stop.
+            assert t == 220.0
+            assert cov == pytest.approx(0.812)
+            assert tracker.should_stop(t) is False
+    assert tracker.coverage_bar_reached_t_s == pytest.approx(100.0)
+    assert tracker.best == pytest.approx(0.85)
+    assert tracker.should_stop(600.0 + 119.9) is False
+    assert tracker.should_stop(600.0 + 120.0) is True
+
+
+def test_sub_eps_bar_crossing_after_flat_waits_full_window_positive():
+    tracker = PlateauTracker(success_coverage=0.80, plateau_eps=0.002, plateau_stop_s=120.0)
+    tracker.observe(0.0, 0.799)
+    tracker.observe(400.0, 0.799)
+    assert tracker.should_stop(400.0) is False
+    tracker.observe(400.0, 0.8005)
+    assert 0.8005 - 0.799 <= 0.002
+    assert tracker.coverage_bar_reached_t_s == pytest.approx(400.0)
+    assert tracker.best == pytest.approx(0.8005)
+    assert tracker.should_stop(400.0) is False
+    assert tracker.should_stop(519.9) is False
+    assert tracker.should_stop(520.0) is True
+
+
+def test_seed4_ceiling_jump_then_flat_stops_after_window_positive():
+    tracker = PlateauTracker(success_coverage=0.80, plateau_eps=0.002, plateau_stop_s=120.0)
+    tracker.observe(0.0, 0.40)
+    tracker.observe(175.0, 0.9007)
+    tracker.observe(590.0, 0.9007)
+    assert tracker.coverage_bar_reached_t_s == pytest.approx(175.0)
+    assert tracker.coverage_peak_t_s == pytest.approx(175.0)
+    assert tracker.best == pytest.approx(0.9007)
+    assert tracker.should_stop(294.9) is False
+    assert tracker.should_stop(295.0) is True
+    assert tracker.should_stop(590.0) is True
