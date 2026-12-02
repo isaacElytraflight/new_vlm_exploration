@@ -34,9 +34,9 @@ def test_apply_profile_generic_brain_prefix_positive():
     """brain:<id> profiles (including norad) must not hit Unknown profile."""
     text = SCRIPT.read_text(encoding="utf-8")
     generic = text.index("brain:*)")
-    unknown = text.index('echo "Unknown profile"')
+    unknown = text.index("Unknown profile")
     assert generic < unknown
-    assert '${PROFILE#brain:}' in text
+    assert "${PROFILE#brain:}" in text
 
 
 def test_start_sim_passes_brain_id_positive():
