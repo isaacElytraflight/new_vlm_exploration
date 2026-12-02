@@ -6,6 +6,20 @@ Add a new dated section at the top when you work on this repo.
 
 ---
 
+## 2026-12-02 — JR-9 coverage success label and plateau stop
+
+**Branch:** `feature/global-local-gridmap` (committed, not pushed). Spec: `~/glg_logs/labels_spec.md`. Summary: `~/glg_logs/labels_agent_summary.md`.
+
+**Why:** All 18 greedy runs in `ablation_run_fixcheck_greedy` finished at final_coverage 0.9007, but 7 were labeled `exhausted_after_failures` and 2 `stuck`. `classifyCompletion` returns exhausted whenever a frontier was killed, and the wedge guard returns stuck. Seed 4 was already on the ceiling around 175 s and then thrashed until 590 s.
+
+**What changed:** The collector stores the node text in `node_termination_reason` and sets `termination_reason` to `success` when `final_coverage >= success_coverage` (default 0.80) and `distance_m > 0`. That applies to a completed run and to a timeout; a timeout that clears the bar is stored as status `completed` with `timed_out: true`. Under the bar, the node reason is kept. `error` and `interrupted` are left alone. The antistuck CSV uses that final label and appends `node_termination_reason`. After the bar, if coverage does not rise by more than `plateau_eps` (default 0.002) for `plateau_stop_s` seconds (default 120; 0 disables), the collector ends the episode: status `completed`, `termination_reason` `success`, `stop_cause` `coverage_plateau`. `coverage_bar_reached_t_s` and `coverage_peak_t_s` are recorded on every run. The orchestrator already tears the episode down when the collector returns (metrics file, sidecars, `stop_sim.sh`). It now forwards `--success-coverage`, `--plateau-stop-s`, and `--plateau-eps` from optional yaml fields of the same names. `classifyCompletion` is unchanged, so the explore log still prints the raw reason.
+
+**Verified:** colcon test-result 226 tests, 0 failures (gtest XML 215 cases; the extra 11 are ctest executables). Container pytest `test_py` 194 passed (`test_media_stitch.py` ignored). Host `pytest experiments` 172 passed, 3 skipped. Read-only relabel of the 18 greedy `run_metrics.json` files: all 18 would be `success`. No sim episode, no VLM call. `~/.config/gemini.env` was not read.
+
+**What did not work:** Nothing failed in the test runs. The node log is still the raw reason on purpose; the coverage label lives in `run_metrics.json`.
+
+---
+
 ## 2026-12-01 — JR-8 early stops and recorder lag
 
 **Branch:** `feature/global-local-gridmap` (committed, not pushed). Spec: `~/glg_logs/fixes_spec.md`. Summary: `~/glg_logs/fixes_agent_summary.md`.
