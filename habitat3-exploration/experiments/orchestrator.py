@@ -93,12 +93,19 @@ def collector_cli_suffix(*, trigger_start: bool) -> str:
     return "--trigger-start" if trigger_start else ""
 
 
+def _fmt_collector_float(value: float) -> str:
+    return f"{float(value):.6g}"
+
+
 def collector_script_flags(
     *,
     timeout_s: int,
     output: str,
     progress_file: str = "",
     trigger_start: bool = False,
+    success_coverage: float = 0.80,
+    plateau_stop_s: float = 120.0,
+    plateau_eps: float = 0.002,
 ) -> str:
     """Argv tail passed to experiment_collect.py inside the episode container."""
     progress_arg = (
@@ -109,6 +116,9 @@ def collector_script_flags(
         trigger_arg += " "
     return (
         f"--timeout-s {int(timeout_s)} "
+        f"--success-coverage {_fmt_collector_float(success_coverage)} "
+        f"--plateau-stop-s {_fmt_collector_float(plateau_stop_s)} "
+        f"--plateau-eps {_fmt_collector_float(plateau_eps)} "
         f"--output {shlex.quote(output)} "
         f"{trigger_arg}"
         f"{progress_arg}"
@@ -847,6 +857,9 @@ class ExperimentOrchestrator:
             output=container_out,
             progress_file=container_progress,
             trigger_start=self.config.start_handshake,
+            success_coverage=self.config.success_coverage,
+            plateau_stop_s=self.config.plateau_stop_s,
+            plateau_eps=self.config.plateau_eps,
         )
         cmd = [
             "docker",

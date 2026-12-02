@@ -36,6 +36,9 @@ def test_handshake_on_writes_env_and_trigger_flag_positive():
     assert "--trigger-start" in flags
     assert collector_cli_suffix(trigger_start=True) == "--trigger-start"
     assert "--timeout-s 90" in flags
+    assert "--success-coverage 0.8" in flags
+    assert "--plateau-stop-s 120" in flags
+    assert "--plateau-eps 0.002" in flags
     assert "--output '/data/experiments/run/run_metrics.json'" in flags or (
         "--output /data/experiments/run/run_metrics.json" in flags
     )
@@ -85,3 +88,51 @@ def test_config_handshake_opt_out_negative(tmp_path: Path):
     )
     cfg = ExperimentConfig.from_yaml(path)
     assert cfg.start_handshake is False
+
+
+def test_collector_flags_use_config_coverage_knobs_positive():
+    flags = collector_script_flags(
+        timeout_s=90,
+        output="/data/out.json",
+        success_coverage=0.85,
+        plateau_stop_s=0,
+        plateau_eps=0.01,
+    )
+    assert "--success-coverage 0.85" in flags
+    assert "--plateau-stop-s 0" in flags
+    assert "--plateau-eps 0.01" in flags
+
+
+def test_config_coverage_knobs_default_positive(tmp_path: Path):
+    path = tmp_path / "experiment.yaml"
+    path.write_text(
+        "experiment_id: labels_default\n"
+        "algorithms:\n"
+        "  - id: exploration_policy_greedy\n"
+        "scenes: [JmbYfDe2QKZ]\n"
+        "seeds: {mode: list, list: [0]}\n",
+        encoding="utf-8",
+    )
+    cfg = ExperimentConfig.from_yaml(path)
+    assert cfg.success_coverage == pytest.approx(0.80)
+    assert cfg.plateau_stop_s == pytest.approx(120.0)
+    assert cfg.plateau_eps == pytest.approx(0.002)
+
+
+def test_config_coverage_knobs_override_positive(tmp_path: Path):
+    path = tmp_path / "experiment.yaml"
+    path.write_text(
+        "experiment_id: labels_override\n"
+        "success_coverage: 0.85\n"
+        "plateau_stop_s: 0\n"
+        "plateau_eps: 0.01\n"
+        "algorithms:\n"
+        "  - id: exploration_policy_greedy\n"
+        "scenes: [JmbYfDe2QKZ]\n"
+        "seeds: {mode: list, list: [0]}\n",
+        encoding="utf-8",
+    )
+    cfg = ExperimentConfig.from_yaml(path)
+    assert cfg.success_coverage == pytest.approx(0.85)
+    assert cfg.plateau_stop_s == pytest.approx(0.0)
+    assert cfg.plateau_eps == pytest.approx(0.01)

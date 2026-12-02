@@ -59,6 +59,11 @@ class ExperimentConfig:
     scene_root: str = DEFAULT_SCENE_ROOT
     # Experiments hold explore until the collector calls /exploration/start.
     start_handshake: bool = True
+    # Coverage at or above this, with distance_m > 0, is stored as success.
+    success_coverage: float = 0.80
+    # End the episode after the bar if coverage is flat this long. 0 disables.
+    plateau_stop_s: float = 120.0
+    plateau_eps: float = 0.002
 
     @classmethod
     def from_yaml(cls, path: Path | str) -> "ExperimentConfig":
@@ -84,6 +89,9 @@ class ExperimentConfig:
             container_name=str(data.get("container_name", "habitat3-sim")),
             scene_root=str(data.get("scene_root", DEFAULT_SCENE_ROOT)),
             start_handshake=_parse_bool(data.get("start_handshake", True)),
+            success_coverage=float(data.get("success_coverage", 0.80)),
+            plateau_stop_s=float(data.get("plateau_stop_s", 120.0)),
+            plateau_eps=float(data.get("plateau_eps", 0.002)),
         )
 
 
