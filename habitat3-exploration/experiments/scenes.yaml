@@ -1,5 +1,7 @@
 # Human-readable IDs for the JR-11 Matterport3D benchmark scenes.
-# S01–S10 = campaign scenes in campaign order; S11–S14 = alternates.
+# Final campaign (campaign_order 1–10): S01, S02, S04, S06, S07, S08, S09, S10, S11, S13.
+# S03 and S05 swapped out 2026-12-27: largest-island spawn lands on a porch/terrace.
+# S12 and S14 remain alternates.
 # reachable_m2 = spawn-reachable navigable area (offline navmesh check after 0201f01).
 scenes:
   - id: S01
@@ -10,14 +12,16 @@ scenes:
     reachable_m2: 65.9
     notable_rooms: "ground floor: familyroom×2, dining×2, living, lounge, office, kitchen; upstairs bedrooms×3"
     role: campaign
+    campaign_order: 1
   - id: S02
     nickname: small-gym
     label: S02-small-gym
     hash: 17DRP5sb8fy
     floors: 1
     reachable_m2: 50.6
-    notable_rooms: "smallest scene; 1 bedroom, gym, living, familyroom, dining, kitchen"
+    notable_rooms: "smallest of the 10 campaign scenes; 1 bedroom, gym, living, familyroom, dining, kitchen"
     role: campaign
+    campaign_order: 2
   - id: S03
     nickname: porch-duplex
     label: S03-porch-duplex
@@ -25,7 +29,9 @@ scenes:
     floors: 1
     reachable_m2: 36.4
     notable_rooms: "porch×3; kitchen×2, living×2, bedroom×2, entryway×2, laundry×2, office"
-    role: campaign
+    role: swapped_out
+    campaign_order: null
+    note: "swapped out 2026-12-27: largest-island spawn lands on a porch/terrace, not the indoor floor"
   - id: S04
     nickname: gym-threebed
     label: S04-gym-threebed
@@ -34,6 +40,7 @@ scenes:
     reachable_m2: 128.5
     notable_rooms: "bedroom×3, bathroom×4, gym, dining×2, office"
     role: campaign
+    campaign_order: 3
   - id: S05
     nickname: porch-ranch
     label: S05-porch-ranch
@@ -41,7 +48,9 @@ scenes:
     floors: 1
     reachable_m2: 101.5
     notable_rooms: "porch×6, bedroom×3, familyroom, office"
-    role: campaign
+    role: swapped_out
+    campaign_order: null
+    note: "swapped out 2026-12-27: largest-island spawn lands on a porch/terrace, not the indoor floor"
   - id: S06
     nickname: fourbed-baths
     label: S06-fourbed-baths
@@ -50,6 +59,7 @@ scenes:
     reachable_m2: 129.4
     notable_rooms: "bedroom×4, bathroom×5, toilet×2, hallway×4"
     role: campaign
+    campaign_order: 4
   - id: S07
     nickname: porch-lounge
     label: S07-porch-lounge
@@ -58,6 +68,7 @@ scenes:
     reachable_m2: 195.7
     notable_rooms: "porch×4, hallway×5, bedroom×3, lounge"
     role: campaign
+    campaign_order: 5
   - id: S08
     nickname: fourbed-lounge
     label: S08-fourbed-lounge
@@ -66,6 +77,7 @@ scenes:
     reachable_m2: 152.6
     notable_rooms: "bedroom×4, hallway×5, lounge, office, familyroom"
     role: campaign
+    campaign_order: 6
   - id: S09
     nickname: fourbed-junk
     label: S09-fourbed-junk
@@ -74,6 +86,7 @@ scenes:
     reachable_m2: 110.4
     notable_rooms: "bedroom×4, bathroom×3, junk×3, office"
     role: campaign
+    campaign_order: 7
   - id: S10
     nickname: gym-halls
     label: S10-gym-halls
@@ -82,6 +95,7 @@ scenes:
     reachable_m2: 120.9
     notable_rooms: "hallway×5, bathroom×5, gym, bedroom×3, dining×2"
     role: campaign
+    campaign_order: 8
   - id: S11
     nickname: twostory-gameroom
     label: S11-twostory-gameroom
@@ -89,7 +103,8 @@ scenes:
     floors: 2
     reachable_m2: 228.6
     notable_rooms: "rec/game room, familyroom×2, dining×2; upstairs bedroom, office"
-    role: alternate
+    role: campaign
+    campaign_order: 9
   - id: S12
     nickname: twostory-upgym
     label: S12-twostory-upgym
@@ -98,6 +113,7 @@ scenes:
     reachable_m2: 93.7
     notable_rooms: "ground floor bedroom×2, closet×3; upstairs gym, office, bedroom"
     role: alternate
+    campaign_order: null
   - id: S13
     nickname: utility-fivebed
     label: S13-utility-fivebed
@@ -105,7 +121,8 @@ scenes:
     floors: 1
     reachable_m2: 302.4
     notable_rooms: "bedroom×5, bathroom×7, utility×3, familyroom×2"
-    role: alternate
+    role: campaign
+    campaign_order: 10
   - id: S14
     nickname: balcony-garage
     label: S14-balcony-garage
@@ -114,3 +131,4 @@ scenes:
     reachable_m2: 6.1
     notable_rooms: "balcony×5, garage×2, bedroom×3 (spawn lands on a small island with the default 1.0 m band)"
     role: alternate
+    campaign_order: null
