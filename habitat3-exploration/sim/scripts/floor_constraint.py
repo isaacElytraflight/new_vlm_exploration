@@ -5,24 +5,37 @@ MP3D houses like JmbYfDe2QKZ ship a navmesh where the default agent pose is on
 an upper floor and stair risers can remain walkable under the default climb
 limit. This module:
 
-1. Selects the ground-floor navmesh island (lowest mean Y among large islands).
+1. Selects the ground-floor navmesh island. Default: largest island whose
+   mean Y is within a band of the lowest large island. Toggle off: lowest
+   mean Y among large islands.
 2. Exposes the agent_max_climb used to rebake so stairs stop bridging floors.
 """
 
 from __future__ import annotations
 
 import math
+import os
 import random
 from dataclasses import dataclass
-from typing import Iterable, List, Sequence, Tuple
+from typing import Iterable, List, Optional, Sequence, Tuple
 
 
 # Empirically: Habitat default agent_max_climb (0.2) still connects stair
 # flights on JmbYfDe2QKZ; 0.15 splits floors into separate islands.
 DEFAULT_AGENT_MAX_CLIMB = 0.15
 DEFAULT_MIN_ISLAND_AREA_M2 = 5.0
+DEFAULT_GROUND_ISLAND_BAND_M = 1.0
 # Reject navmesh samples that sit too close to walls / furniture.
 DEFAULT_SPAWN_CLEARANCE_M = 0.4
+_OFF_VALUES = {"0", "false", "no", "off"}
+
+
+def env_flag_enabled(name: str, *, default: bool = True) -> bool:
+    """True unless the env var is an explicit off value. Unset → default."""
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return bool(default)
+    return str(raw).strip().lower() not in _OFF_VALUES
 
 
 @dataclass(frozen=True)
@@ -60,6 +73,58 @@ def select_ground_floor_island(
     pool: Sequence[IslandInfo] = eligible if eligible else islands
     best = min(pool, key=lambda i: (i.mean_y, -i.area, i.index))
     return int(best.index)
+
+
+def select_largest_ground_island(
+    islands: Sequence[IslandInfo],
+    *,
+    min_area: float = DEFAULT_MIN_ISLAND_AREA_M2,
+    band_m: float = DEFAULT_GROUND_ISLAND_BAND_M,
+) -> int:
+    """Return the largest island on the ground floor.
+
+    Ground reference y0 is the lowest ``mean_y`` among islands with
+    ``area >= min_area`` (or the globally lowest island if none qualify).
+    Candidates are islands with ``area >= min_area`` and
+    ``mean_y <= y0 + band_m``. The winner is the largest area; ties go to
+    lower ``mean_y``, then lower index. If no candidate qualifies, fall back
+    to ``select_ground_floor_island``.
+    """
+    if not islands:
+        raise ValueError("no islands")
+
+    eligible: List[IslandInfo] = [i for i in islands if i.area >= min_area]
+    if eligible:
+        y0 = min(i.mean_y for i in eligible)
+    else:
+        y0 = min(i.mean_y for i in islands)
+    band = float(band_m)
+    candidates = [
+        i for i in islands if i.area >= min_area and i.mean_y <= y0 + band
+    ]
+    if not candidates:
+        return select_ground_floor_island(islands, min_area=min_area)
+    best = max(candidates, key=lambda i: (i.area, -i.mean_y, -i.index))
+    return int(best.index)
+
+
+def select_spawn_island(
+    islands: Sequence[IslandInfo],
+    *,
+    min_area: float = DEFAULT_MIN_ISLAND_AREA_M2,
+    band_m: float = DEFAULT_GROUND_ISLAND_BAND_M,
+    largest_ground: Optional[bool] = None,
+) -> int:
+    """Choose the spawn island. ``largest_ground`` default follows the env toggle."""
+    if largest_ground is None:
+        largest_ground = env_flag_enabled(
+            "HABITAT_SPAWN_LARGEST_GROUND_ISLAND", default=True
+        )
+    if largest_ground:
+        return select_largest_ground_island(
+            islands, min_area=min_area, band_m=band_m
+        )
+    return select_ground_floor_island(islands, min_area=min_area)
 
 
 def summarize_islands(

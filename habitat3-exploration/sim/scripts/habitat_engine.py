@@ -34,15 +34,22 @@ from explored_map import compute_revealed_grid
 from navmesh_frames import odom_delta_to_habitat_dxz
 from floor_constraint import (
     DEFAULT_AGENT_MAX_CLIMB,
+    DEFAULT_GROUND_ISLAND_BAND_M,
     DEFAULT_MIN_ISLAND_AREA_M2,
     DEFAULT_SPAWN_CLEARANCE_M,
     IslandInfo,
     SpawnSample,
-    select_ground_floor_island,
+    env_flag_enabled,
     select_spawn_for_seed,
+    select_spawn_island,
     select_spawn_with_clearance,
     summarize_islands,
     yaw_to_habitat_quat_coeffs,
+)
+from reachable_coverage import (
+    coverage_cell_counts,
+    dilate_mask_8,
+    reachable_navigable_mask,
 )
 
 MAP_METERS_PER_PIXEL = float(os.environ.get("HABITAT_MAP_RESOLUTION", "0.05"))
@@ -54,6 +61,13 @@ AGENT_MAX_CLIMB = float(os.environ.get("HABITAT_AGENT_MAX_CLIMB", str(DEFAULT_AG
 GROUND_MIN_ISLAND_AREA = float(
     os.environ.get("HABITAT_GROUND_MIN_ISLAND_AREA", str(DEFAULT_MIN_ISLAND_AREA_M2))
 )
+GROUND_ISLAND_BAND_M = float(
+    os.environ.get("HABITAT_GROUND_ISLAND_BAND_M", str(DEFAULT_GROUND_ISLAND_BAND_M))
+)
+SPAWN_LARGEST_GROUND_ISLAND = env_flag_enabled(
+    "HABITAT_SPAWN_LARGEST_GROUND_ISLAND", default=True
+)
+GT_REACHABLE_ONLY = env_flag_enabled("HABITAT_GT_REACHABLE_ONLY", default=True)
 SPAWN_CLEARANCE_M = float(
     os.environ.get("HABITAT_SPAWN_CLEARANCE_M", str(DEFAULT_SPAWN_CLEARANCE_M))
 )
@@ -211,7 +225,13 @@ def apply_ground_floor_constraints(sim: habitat_sim.Simulator, *, spawn_seed: Op
     # Island labeling burns thousands of pathfinder samples. Re-seed immediately
     # before the spawn cloud so the cloud itself depends on HABITAT_SPAWN_SEED.
     islands = _sample_island_infos(pathfinder)
-    island = select_ground_floor_island(islands, min_area=GROUND_MIN_ISLAND_AREA)
+    island = select_spawn_island(
+        islands,
+        min_area=GROUND_MIN_ISLAND_AREA,
+        band_m=GROUND_ISLAND_BAND_M,
+        largest_ground=SPAWN_LARGEST_GROUND_ISLAND,
+    )
+    chosen_info = next((i for i in islands if i.index == island), None)
 
     if spawn_seed is not None:
         pathfinder.seed(int(spawn_seed))
@@ -257,6 +277,11 @@ def apply_ground_floor_constraints(sim: habitat_sim.Simulator, *, spawn_seed: Op
         "z": float(picked.z),
         "yaw_rad": float(yaw),
         "clearance_m": float(picked.clearance_m),
+        "island": int(island),
+        "island_area_m2": None if chosen_info is None else float(chosen_info.area),
+        "island_mean_y": None if chosen_info is None else float(chosen_info.mean_y),
+        "spawn_largest_ground_island": bool(SPAWN_LARGEST_GROUND_ISLAND),
+        "gt_reachable_only": bool(GT_REACHABLE_ONLY),
     }
     try:
         with open("/tmp/habitat_spawn.json", "w", encoding="utf-8") as fh:
@@ -268,7 +293,9 @@ def apply_ground_floor_constraints(sim: habitat_sim.Simulator, *, spawn_seed: Op
         f"seed={spawn_seed} clearance={picked.clearance_m:.2f}m "
         f"(min={SPAWN_CLEARANCE_M}) "
         f"spawn=({picked.x:.2f}, {picked.y:.2f}, {picked.z:.2f}) "
-        f"yaw={yaw:.2f}rad"
+        f"yaw={yaw:.2f}rad "
+        f"largest_ground={int(SPAWN_LARGEST_GROUND_ISLAND)} "
+        f"band={GROUND_ISLAND_BAND_M:.2f}m"
     )
     return island
 
@@ -307,8 +334,14 @@ class HabitatEngine:
         self._nav_origin_x = 0.0
         self._nav_origin_y = 0.0
         self._gt_m2_cache: Optional[float] = None
+        self._spawn_habitat_xyz: Optional[Tuple[float, float, float]] = None
+        self._spawn_island: Optional[int] = None
+        self._spawn_island_area_m2: Optional[float] = None
+        self._spawn_island_mean_y: Optional[float] = None
+        self._record_spawn_locked()
         # Latest coverage snapshot for non-blocking IPC reads.
         self._coverage_cache: Optional[Tuple[float, float, float]] = None
+        self._coverage_extras: Dict[str, Any] = {}
         self._coverage_stop = threading.Event()
         self._coverage_thread = threading.Thread(
             target=self._coverage_loop,
@@ -337,6 +370,8 @@ class HabitatEngine:
             self._nav_height = None
             self._gt_m2_cache = None
             self._coverage_cache = None
+            self._coverage_extras = {}
+            self._record_spawn_locked()
             self._odom_origin = self._pose_ros_locked()
 
     def get_obs(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray, bool]:
@@ -453,16 +488,67 @@ class HabitatEngine:
         assert self._nav_cache is not None
         return self._nav_cache, self._nav_origin_x, self._nav_origin_y
 
+    def _record_spawn_locked(self) -> None:
+        """Remember the episode spawn pose and chosen island. Caller holds the lock."""
+        pos = self._sim.get_agent(0).get_state().position
+        self._spawn_habitat_xyz = (float(pos[0]), float(pos[1]), float(pos[2]))
+        self._spawn_island = None
+        self._spawn_island_area_m2 = None
+        self._spawn_island_mean_y = None
+        try:
+            with open("/tmp/habitat_spawn.json", encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except (OSError, json.JSONDecodeError, TypeError):
+            rec = None
+        if isinstance(rec, dict):
+            if rec.get("island") is not None:
+                try:
+                    self._spawn_island = int(rec["island"])
+                except (TypeError, ValueError):
+                    self._spawn_island = None
+            if rec.get("island_area_m2") is not None:
+                try:
+                    self._spawn_island_area_m2 = float(rec["island_area_m2"])
+                except (TypeError, ValueError):
+                    self._spawn_island_area_m2 = None
+            if rec.get("island_mean_y") is not None:
+                try:
+                    self._spawn_island_mean_y = float(rec["island_mean_y"])
+                except (TypeError, ValueError):
+                    self._spawn_island_mean_y = None
+
+    def _spawn_grid_cell_locked(
+        self, origin_x: float, origin_y: float
+    ) -> Tuple[int, int]:
+        """Spawn cell in the top-down slice (row=z, col=x). Caller holds the lock."""
+        if self._spawn_habitat_xyz is None:
+            pos = self._sim.get_agent(0).get_state().position
+            sx, sz = float(pos[0]), float(pos[2])
+        else:
+            sx, _sy, sz = self._spawn_habitat_xyz
+        col = int((sx - origin_x) / MAP_METERS_PER_PIXEL)
+        row = int((sz - origin_y) / MAP_METERS_PER_PIXEL)
+        return row, col
+
+    def _gt_navigable_mask_locked(
+        self, navigable: np.ndarray, origin_x: float, origin_y: float
+    ) -> np.ndarray:
+        """Scoring mask: spawn-connected navigable cells when the toggle is on."""
+        nav = np.asarray(navigable, dtype=bool)
+        if not GT_REACHABLE_ONLY:
+            return nav
+        row, col = self._spawn_grid_cell_locked(origin_x, origin_y)
+        mask = reachable_navigable_mask(nav, row, col)
+        if not np.any(mask):
+            return nav
+        return mask
+
     def _floor_area_from_navigable(self, navigable: np.ndarray) -> float:
-        h, w = navigable.shape
-        dilated = np.zeros((h, w), dtype=bool)
-        for dr in (-1, 0, 1):
-            for dc in (-1, 0, 1):
-                r0, r1 = max(0, dr), h + min(0, dr)
-                c0, c1 = max(0, dc), w + min(0, dc)
-                dilated[r0:r1, c0:c1] |= navigable[r0 - dr : r1 - dr, c0 - dc : c1 - dc]
-        walls = dilated & (~navigable)
-        return float(np.count_nonzero(navigable | walls)) * (MAP_METERS_PER_PIXEL ** 2)
+        dilated = dilate_mask_8(navigable)
+        walls = dilated & (~np.asarray(navigable, dtype=bool))
+        return float(np.count_nonzero(np.asarray(navigable, dtype=bool) | walls)) * (
+            MAP_METERS_PER_PIXEL ** 2
+        )
 
     def get_map(self) -> Tuple[np.ndarray, float, float, float]:
         """Return (grid int8 HxW, resolution, origin_x, origin_y).
@@ -495,9 +581,10 @@ class HabitatEngine:
         matches Habitat revealed free+occupied cells (not laser /grid_map).
         """
         with self._sim_lock:
-            navigable, _ox, _oy = self._ensure_nav_cache_locked()
+            navigable, origin_x, origin_y = self._ensure_nav_cache_locked()
             if self._gt_m2_cache is None:
-                self._gt_m2_cache = self._floor_area_from_navigable(navigable)
+                scoring = self._gt_navigable_mask_locked(navigable, origin_x, origin_y)
+                self._gt_m2_cache = self._floor_area_from_navigable(scoring)
             return float(self._gt_m2_cache), MAP_METERS_PER_PIXEL
 
     def _agent_heading_grid(self) -> Tuple[np.ndarray, float, float]:
@@ -541,10 +628,28 @@ class HabitatEngine:
         )
         with self._sim_lock:
             self._eval_explored = explored_out
-        revealed_cells = int(np.count_nonzero(explored_out & nav_copy))
-        total_cells = int(np.count_nonzero(nav_copy))
+        spawn_row, spawn_col = 0, 0
+        with self._sim_lock:
+            spawn_row, spawn_col = self._spawn_grid_cell_locked(origin_x, origin_y)
+            extras_base = {
+                "gt_reachable_only": bool(GT_REACHABLE_ONLY),
+                "spawn_island": self._spawn_island,
+                "spawn_island_area_m2": self._spawn_island_area_m2,
+                "spawn_island_mean_y": self._spawn_island_mean_y,
+                "spawn_largest_ground_island": bool(SPAWN_LARGEST_GROUND_ISLAND),
+            }
+        revealed_cells, total_cells, revealed_total, total_all = coverage_cell_counts(
+            explored_out,
+            nav_copy,
+            spawn_row=spawn_row,
+            spawn_col=spawn_col,
+            reachable_only=bool(GT_REACHABLE_ONLY),
+        )
         mpp = MAP_METERS_PER_PIXEL
         cell_m2 = mpp * mpp
+        extras_base["gt_m2_total"] = float(total_all * cell_m2)
+        extras_base["mapped_m2_total"] = float(revealed_total * cell_m2)
+        self._coverage_extras = extras_base
         return float(revealed_cells * cell_m2), float(total_cells * cell_m2), float(mpp)
 
     def get_coverage_stats(self) -> Tuple[float, float, float]:
@@ -653,12 +758,22 @@ def _handle_request(engine: HabitatEngine, payload: Dict[str, Any]) -> Dict[str,
             explored_m2, gt_m2, mpp = engine.get_coverage_stats()
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
-        return {
+        extras = dict(getattr(engine, "_coverage_extras", {}) or {})
+        payload = {
             "ok": True,
             "explored_m2": float(explored_m2),
             "gt_m2": float(gt_m2),
             "meters_per_pixel": float(mpp),
+            "gt_m2_total": float(extras.get("gt_m2_total", gt_m2)),
+            "gt_reachable_only": bool(extras.get("gt_reachable_only", False)),
+            "spawn_island": extras.get("spawn_island"),
+            "spawn_island_area_m2": extras.get("spawn_island_area_m2"),
+            "spawn_island_mean_y": extras.get("spawn_island_mean_y"),
+            "spawn_largest_ground_island": bool(
+                extras.get("spawn_largest_ground_island", False)
+            ),
         }
+        return payload
     if cmd == "step":
         action = payload.get("action", "")
         count = int(payload.get("count", 1))

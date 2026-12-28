@@ -56,6 +56,42 @@ def test_passthrough_list_contains_wave1_names_positive():
     assert "GEMINI_API_KEY" not in EPISODE_ENV_PASSTHROUGH
 
 
+def test_passthrough_list_contains_spawn_gt_env_positive():
+    for name in (
+        "HABITAT_SPAWN_LARGEST_GROUND_ISLAND",
+        "HABITAT_GT_REACHABLE_ONLY",
+        "HABITAT_GROUND_ISLAND_BAND_M",
+        "HABITAT_GROUND_MIN_ISLAND_AREA",
+    ):
+        assert name in EPISODE_ENV_PASSTHROUGH
+
+
+def test_episode_env_forwards_spawn_gt_overrides_positive(monkeypatch):
+    monkeypatch.setenv("HABITAT_SPAWN_LARGEST_GROUND_ISLAND", "0")
+    monkeypatch.setenv("HABITAT_GT_REACHABLE_ONLY", "0")
+    monkeypatch.setenv("HABITAT_GROUND_ISLAND_BAND_M", "1.0")
+    monkeypatch.setenv("HABITAT_GROUND_MIN_ISLAND_AREA", "5.0")
+    lines = episode_env_lines()
+    assert "HABITAT_SPAWN_LARGEST_GROUND_ISLAND=0" in lines
+    assert "HABITAT_GT_REACHABLE_ONLY=0" in lines
+    assert "HABITAT_GROUND_ISLAND_BAND_M=1.0" in lines
+    assert "HABITAT_GROUND_MIN_ISLAND_AREA=5.0" in lines
+
+
+def test_episode_env_skips_unset_spawn_gt_vars_negative(monkeypatch):
+    for name in (
+        "HABITAT_SPAWN_LARGEST_GROUND_ISLAND",
+        "HABITAT_GT_REACHABLE_ONLY",
+        "HABITAT_GROUND_ISLAND_BAND_M",
+        "HABITAT_GROUND_MIN_ISLAND_AREA",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    text = "\n".join(episode_env_lines())
+    assert "HABITAT_SPAWN_LARGEST_GROUND_ISLAND" not in text
+    assert "HABITAT_GT_REACHABLE_ONLY" not in text
+
+
+
 def test_episode_env_forwards_zero_string_positive(monkeypatch):
     monkeypatch.setenv("VLM_CHOICE_HISTORY_TURNS", "0")
     monkeypatch.setenv("VLM_CHOICE_INCLUDE_MAP", "0")

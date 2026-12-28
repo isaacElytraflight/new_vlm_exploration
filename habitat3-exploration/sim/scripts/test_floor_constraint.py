@@ -15,8 +15,11 @@ import math
 from floor_constraint import (
     IslandInfo,
     SpawnSample,
+    env_flag_enabled,
     select_ground_floor_island,
+    select_largest_ground_island,
     select_spawn_for_seed,
+    select_spawn_island,
     select_spawn_with_clearance,
     yaw_to_habitat_quat_coeffs,
 )
@@ -99,6 +102,73 @@ def test_all_tiny_falls_back_to_lowest_y_positive():
 def test_empty_islands_raises_negative():
     with pytest.raises(ValueError, match="no islands"):
         select_ground_floor_island([], min_area=5.0)
+
+
+def test_largest_picks_big_island_within_band_positive():
+    """Small lower pad vs a larger island still inside the 1 m ground band."""
+    islands = [
+        IslandInfo(index=0, mean_y=0.00, area=8.0),
+        IslandInfo(index=1, mean_y=0.40, area=100.0),
+        IslandInfo(index=2, mean_y=2.50, area=80.0),
+    ]
+    assert select_ground_floor_island(islands, min_area=5.0) == 0
+    assert select_largest_ground_island(islands, min_area=5.0, band_m=1.0) == 1
+
+
+def test_largest_excludes_island_above_band_negative():
+    """A huge upper floor above y0+band must not win the ground spawn."""
+    islands = [
+        IslandInfo(index=0, mean_y=0.00, area=20.0),
+        IslandInfo(index=1, mean_y=2.00, area=200.0),
+    ]
+    assert select_largest_ground_island(islands, min_area=5.0, band_m=1.0) == 0
+
+
+def test_largest_tie_prefers_lower_mean_y_then_index_positive():
+    islands = [
+        IslandInfo(index=3, mean_y=0.20, area=50.0),
+        IslandInfo(index=1, mean_y=0.10, area=50.0),
+        IslandInfo(index=0, mean_y=0.10, area=50.0),
+        IslandInfo(index=2, mean_y=0.00, area=8.0),
+    ]
+    assert select_largest_ground_island(islands, min_area=5.0, band_m=1.0) == 0
+
+
+def test_largest_all_tiny_falls_back_to_lowest_y_positive():
+    islands = [
+        IslandInfo(index=2, mean_y=0.05, area=1.0),
+        IslandInfo(index=1, mean_y=2.50, area=2.0),
+    ]
+    assert select_largest_ground_island(islands, min_area=5.0, band_m=1.0) == 2
+
+
+def test_largest_empty_islands_raises_negative():
+    with pytest.raises(ValueError, match="no islands"):
+        select_largest_ground_island([], min_area=5.0, band_m=1.0)
+
+
+def test_spawn_toggle_off_keeps_lowest_island_positive():
+    islands = [
+        IslandInfo(index=0, mean_y=0.00, area=8.0),
+        IslandInfo(index=1, mean_y=0.40, area=100.0),
+    ]
+    assert select_spawn_island(
+        islands, min_area=5.0, band_m=1.0, largest_ground=False
+    ) == 0
+    assert select_spawn_island(
+        islands, min_area=5.0, band_m=1.0, largest_ground=True
+    ) == 1
+
+
+def test_env_flag_default_on_when_unset_positive(monkeypatch):
+    monkeypatch.delenv("HABITAT_SPAWN_LARGEST_GROUND_ISLAND", raising=False)
+    assert env_flag_enabled("HABITAT_SPAWN_LARGEST_GROUND_ISLAND", default=True) is True
+
+
+def test_env_flag_off_values_negative(monkeypatch):
+    for raw in ("0", "false", "no", "off", "FALSE"):
+        monkeypatch.setenv("HABITAT_GT_REACHABLE_ONLY", raw)
+        assert env_flag_enabled("HABITAT_GT_REACHABLE_ONLY", default=True) is False
 
 
 def test_default_climb_disconnects_stairs_constant():

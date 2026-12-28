@@ -6,6 +6,20 @@ Add a new dated section at the top when you work on this repo.
 
 ---
 
+## 2026-12-27 — JR-11 spawn on largest ground island + reachable GT
+
+**Branch:** `feature/global-local-gridmap` (working tree only, not committed). Spec: `~/glg_logs/spawn_gt_fix_spec.md`. Summary: `~/glg_logs/spawn_gt_fix_summary.md`.
+
+**Why:** `select_ground_floor_island` spawned on the lowest island with area ≥ 5 m². On ARNzJeq3xxb, sT4fr6TAbpF, mJXqzFtmKg4, and ac26ZMwG7aT that was a small disconnected porch/pocket, so coverage sat at 0.05–0.24. Coverage GT also counted every navigable cell in the agent-height top-down slice, including other components, which capped jh4fc5c5qoQ near 0.795.
+
+**What changed:** Default spawn is now `select_largest_ground_island`: y0 is the lowest large-island mean Y, candidates are large islands within `HABITAT_GROUND_ISLAND_BAND_M` (default 1.0 m) of y0, and the largest area wins. Toggle `HABITAT_SPAWN_LARGEST_GROUND_ISLAND` (default on); off restores the old lowest-island choice. Coverage denominator is the 4-connected navigable component of the recorded spawn cell (`HABITAT_GT_REACHABLE_ONLY`, default on). The numerator is revealed cells inside that component. `get_floor_area` uses the same reachable mask plus wall dilation. `run_metrics.json` keeps the old fields and adds `gt_m2_total`, `final_coverage_total`, `gt_reachable_only`, `spawn_island`, `spawn_island_area_m2`, `spawn_island_mean_y`, and `spawn_largest_ground_island`. When the reachable toggle is on, `gt_m2` is the reachable denominator. Coverage samples used for the success bar and plateau stop come from `get_coverage_stats`, so they use that same denominator. Orchestrator passthrough includes the four Habitat env vars.
+
+**Verified:** colcon 235 tests, 0 failures. Container pytest `test_py` 224 passed. Host experiments 197 passed, 3 skipped. Sim script unit tests passed. Offline 14-scene check: four of the five previously bad scenes now spawn on the expected large island; previously good scenes, including multi-level 2azQ1b91cZZ and ULsKaCPVFJR, kept the old island. Vvot9Ly1tCj still selects island 13 (5.68 m², y −1.157) because island 1 (381.56 m², y 0.043) is 1.20 m above y0, outside the 1.0 m band. No sim episode, no live VLM call. `~/.config/gemini.env` and `sim/.env` were not read.
+
+**What did not work:** The specified 1.0 m band does not lift Vvot9Ly1tCj onto island 1. A 1.25 m band would. Band default was left at 1.0 m as specified.
+
+---
+
 ## 2026-12-27 — JR-11 Wave 1 review fixes
 
 **Branch:** `feature/global-local-gridmap` (working tree only, not committed). Spec: `~/glg_logs/wave1_fix_spec.md`. Summary: `~/glg_logs/wave1_fix_summary.md`.

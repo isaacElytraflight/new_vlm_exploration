@@ -130,12 +130,16 @@ class HabitatIpcClient:
 
     def get_coverage_stats(self) -> Tuple[float, float, float]:
         """Return (explored_m2, gt_m2, meters_per_pixel) from Habitat reveal vs GT."""
-        data = self._request({"cmd": "get_coverage_stats"})
+        data = self.get_coverage_stats_payload()
         return (
             float(data["explored_m2"]),
             float(data["gt_m2"]),
             float(data.get("meters_per_pixel", 0.0)),
         )
+
+    def get_coverage_stats_payload(self) -> Dict[str, Any]:
+        """Full get_coverage_stats JSON, including JR-11 comparison fields."""
+        return self._request({"cmd": "get_coverage_stats"})
 
     def shutdown(self) -> None:
         try:

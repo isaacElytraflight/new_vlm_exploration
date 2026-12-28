@@ -235,20 +235,32 @@ class ExperimentCollector(Node):
     ) -> Dict[str, Any]:
         mapped_m2 = 0.0
         gt_m2 = 0.0
+        coverage_extras: Dict[str, Any] = {}
         try:
-            explored, gt, _mpp = HabitatIpcClient(DEFAULT_SOCKET_PATH).get_coverage_stats()
-            mapped_m2 = float(explored)
-            gt_m2 = float(gt)
+            payload_stats = HabitatIpcClient(DEFAULT_SOCKET_PATH).get_coverage_stats_payload()
+            mapped_m2 = float(payload_stats["explored_m2"])
+            gt_m2 = float(payload_stats["gt_m2"])
+            coverage_extras = payload_stats
         except HabitatIpcError as exc:
             if status == "completed":
                 status = "error"
             error_message = error_message or f"get_coverage_stats failed: {exc}"
 
+        spawn = _read_spawn_record()
+        try:
+            from coverage_run_fields import build_coverage_run_fields
+        except ImportError:
+            sys.path.insert(0, "/workspace/scripts")
+            from coverage_run_fields import build_coverage_run_fields
+        cov_fields = build_coverage_run_fields(
+            mapped_m2=mapped_m2,
+            gt_m2=gt_m2,
+            extras=coverage_extras,
+            spawn_record=spawn,
+        )
         final_cov = self._latest_cov
         if gt_m2 > 0.0:
-            final_cov = max(0.0, min(1.0, mapped_m2 / gt_m2))
-
-        spawn = _read_spawn_record()
+            final_cov = float(cov_fields["final_coverage"])
         summary_path = Path("/tmp/antistuck_summary.json")
         summary_text = ""
         # explore_node writes the summary right before publishing the terminal
@@ -310,6 +322,13 @@ class ExperimentCollector(Node):
             "mapped_m2": mapped_m2,
             "gt_m2": gt_m2,
             "final_coverage": float(final_cov),
+            "gt_m2_total": cov_fields["gt_m2_total"],
+            "final_coverage_total": cov_fields["final_coverage_total"],
+            "gt_reachable_only": cov_fields["gt_reachable_only"],
+            "spawn_island": cov_fields["spawn_island"],
+            "spawn_island_area_m2": cov_fields["spawn_island_area_m2"],
+            "spawn_island_mean_y": cov_fields["spawn_island_mean_y"],
+            "spawn_largest_ground_island": cov_fields["spawn_largest_ground_island"],
             "coverage_definition": "privileged_traversable_fraction",
             "spawn_habitat": spawn,
             "phase": self._phase,
