@@ -9,6 +9,7 @@ from explorer_mission.vlm.backends.gemini import GeminiBackend
 from explorer_mission.vlm.backends.gemini_decision import GeminiDecisionBackend
 from explorer_mission.vlm.backends.gemini_genai import GeminiGenaiBackend
 from explorer_mission.vlm.backends.ollama import OllamaBackend
+from explorer_mission.vlm.backends.openai_compat import OpenAICompatBackend
 
 DEFAULT_BACKEND = "local"
 
@@ -25,7 +26,9 @@ def get_backend() -> VlmBackend:
         return GeminiDecisionBackend()
     if backend in {"gemini_rest", "gemini-rest"}:
         return GeminiBackend()  # legacy REST backend (no session history)
+    if backend in {"openai_compat", "openrouter", "openai"}:
+        return OpenAICompatBackend()
     raise ValueError(
         f"Unknown VLM_BACKEND={backend!r}. Expected 'local' (default), 'gemini', "
-        "'gemini_decision' or 'gemini_rest'."
+        "'gemini_decision', 'gemini_rest', 'openai_compat', 'openrouter' or 'openai'."
     )

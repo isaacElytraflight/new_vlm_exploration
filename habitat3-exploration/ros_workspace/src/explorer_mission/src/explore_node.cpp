@@ -108,6 +108,8 @@ public:
     unknown_step_cost_ = declare_parameter<double>("unknown_step_cost", 1.0);
     greedy_clearance_weight_ = declare_parameter<double>("greedy_clearance_weight", 0.0);
     greedy_min_clearance_m_ = declare_parameter<double>("greedy_min_clearance_m", 0.0);
+    choice_blacklist_radius_m_ = declare_parameter<double>("choice_blacklist_radius_m", 0.15);
+    choice_max_frontiers_ = declare_parameter<int>("choice_max_frontiers", 5);
     stubborn_recovery_ = declare_parameter<bool>("stubborn_recovery", false);
     stubborn_max_tries_ = declare_parameter<int>("stubborn_max_tries", 10);
     forward_fail_trigger_ = declare_parameter<int>("forward_fail_trigger", 10);
@@ -1550,6 +1552,8 @@ private:
     cfg.blacklist_max_retries = blacklist_max_retries_;
     cfg.greedy_clearance_weight = static_cast<float>(greedy_clearance_weight_);
     cfg.greedy_min_clearance_m = static_cast<float>(greedy_min_clearance_m_);
+    cfg.choice_blacklist_radius_m = static_cast<float>(choice_blacklist_radius_m_);
+    cfg.choice_max_frontiers = choice_max_frontiers_;
     return cfg;
   }
 
@@ -2546,6 +2550,8 @@ private:
   double unknown_step_cost_{1.0};
   double greedy_clearance_weight_{0.0};
   double greedy_min_clearance_m_{0.0};
+  double choice_blacklist_radius_m_{0.15};
+  int choice_max_frontiers_{5};
   bool stubborn_recovery_{false};
   int stubborn_max_tries_{10};
   int forward_fail_trigger_{10};

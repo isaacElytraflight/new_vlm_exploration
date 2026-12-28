@@ -2,10 +2,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <fstream>
 #include <limits>
 #include <queue>
+#include <random>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -32,6 +37,28 @@ float euclidean(const cv::Point2f & a, const cv::Point2f & b)
   const float dx = a.x - b.x;
   const float dy = a.y - b.y;
   return std::sqrt(dx * dx + dy * dy);
+}
+
+uint64_t readSpawnSeed()
+{
+  const char * env = std::getenv("HABITAT_SPAWN_SEED");
+  if (env != nullptr && env[0] != '\0') {
+    return static_cast<uint64_t>(std::strtoull(env, nullptr, 10));
+  }
+  std::ifstream in("/data/spawn_seed.txt");
+  if (in) {
+    std::string text;
+    std::getline(in, text);
+    const auto first = text.find_first_not_of(" \t\r\n");
+    if (first != std::string::npos) {
+      const auto last = text.find_last_not_of(" \t\r\n");
+      text = text.substr(first, last - first + 1);
+      if (!text.empty()) {
+        return static_cast<uint64_t>(std::strtoull(text.c_str(), nullptr, 10));
+      }
+    }
+  }
+  return 0;
 }
 
 bool poseNearAny(
@@ -1168,22 +1195,28 @@ class VlmFrontierChoiceBrain final : public ExplorationBrain
 {
 public:
   explicit VlmFrontierChoiceBrain(
-    const ExplorationBrainConfig & config, bool global_fallback = false, bool no_radius = false)
-  : config_(config), global_fallback_(global_fallback), no_radius_(no_radius)
+    const ExplorationBrainConfig & config, bool global_fallback = false, bool no_radius = false,
+    bool random_pick = false)
+  : config_(config), global_fallback_(global_fallback), no_radius_(no_radius),
+    random_pick_(random_pick)
   {
     applyNoRadius();
+    resetRng();
   }
 
   std::string id() const override
   {
+    if (random_pick_) {
+      return "random_frontier";
+    }
     if (no_radius_) {
       return "vlm_frontier_choice_norad";
     }
     return global_fallback_ ? "vlm_frontier_choice_global" : "vlm_frontier_choice";
   }
-  bool wantsVlmScores() const override {return true;}
+  bool wantsVlmScores() const override {return !random_pick_;}
   bool usesFrontierTree() const override {return false;}
-  bool wantsMapImage() const override {return true;}
+  bool wantsMapImage() const override {return !random_pick_;}
   void setConfig(const ExplorationBrainConfig & config) override
   {
     config_ = config;
@@ -1254,6 +1287,7 @@ public:
     dp_goal_active_ = false;
     dp_goal_.reset();
     arrived_dp_.reset();
+    resetRng();
   }
 
   std::vector<uint32_t> onFrontiersDetected(
@@ -1365,12 +1399,20 @@ public:
       }
       const FrontierCandidate * best = &live_.front();  // nearest = fallback
       int best_score = -1;
-      for (const auto & f : live_) {
-        const auto it = scores_.find(f.id);
-        const int s = it == scores_.end() ? -1 : static_cast<int>(it->second);
-        if (s > best_score) {
-          best_score = s;
-          best = &f;
+      size_t pick_1based = 1;
+      if (random_pick_) {
+        std::uniform_int_distribution<size_t> dist(0, live_.size() - 1);
+        const size_t k = dist(rng_);
+        best = &live_[k];
+        pick_1based = k + 1;
+      } else {
+        for (const auto & f : live_) {
+          const auto it = scores_.find(f.id);
+          const int s = it == scores_.end() ? -1 : static_cast<int>(it->second);
+          if (s > best_score) {
+            best_score = s;
+            best = &f;
+          }
         }
       }
       VlmChoiceRecord rec;
@@ -1379,14 +1421,23 @@ public:
         rec.candidate_ids.push_back(f.id);
       }
       rec.prompt = "decision point: " + std::to_string(live_.size()) + " frontiers";
-      rec.response = best_score >= 0 ? "vlm choice" : "no VLM answer: nearest fallback";
+      if (random_pick_) {
+        rec.response = "random frontier pick " + std::to_string(pick_1based) + "/" +
+          std::to_string(live_.size()) + " (seed " + std::to_string(seed_) + ")";
+      } else {
+        rec.response = best_score >= 0 ? "vlm choice" : "no VLM answer: nearest fallback";
+      }
       pending_choice_ = rec;
       d.action = BrainAction::kNavigateTo;
       d.goal_id = best->id;
       d.goal = best->position;
-      d.detail = std::string(global_mode ? "vlm choice (global fallback) dp=" : "vlm choice dp=") +
-        std::to_string(dps_.size()) +
-        (best_score >= 0 ? "" : " (fallback nearest)");
+      if (random_pick_) {
+        d.detail = rec.response;
+      } else {
+        d.detail = std::string(global_mode ? "vlm choice (global fallback) dp=" : "vlm choice dp=") +
+          std::to_string(dps_.size()) +
+          (best_score >= 0 ? "" : " (fallback nearest)");
+      }
       return d;
     }
     if (live_.size() == 1) {
@@ -1396,10 +1447,10 @@ public:
       d.detail = "single frontier (no VLM)";
       return d;
     }
-    if (no_radius_) {
+    if (no_radius_ || random_pick_) {
       // Candidates already span the whole map: nothing left anywhere = done.
       d.action = BrainAction::kComplete;
-      d.detail = "no live frontiers (norad)";
+      d.detail = random_pick_ ? "no live frontiers" : "no live frontiers (norad)";
       return d;
     }
     // No nearby frontiers: prune the DP we are standing on, backtrack to the nearest.
@@ -1429,9 +1480,15 @@ public:
 private:
   void applyNoRadius()
   {
-    if (no_radius_) {
+    if (no_radius_ || random_pick_) {
       config_.choice_radius_m = std::numeric_limits<float>::infinity();
     }
+  }
+
+  void resetRng()
+  {
+    seed_ = readSpawnSeed();
+    rng_.seed(seed_);
   }
 
   cv::Point2f goalPosition(uint32_t id, const cv::Point2f & fallback) const
@@ -1471,7 +1528,10 @@ private:
   std::optional<cv::Point2f> arrived_dp_;
   bool global_fallback_{false};
   bool no_radius_{false};
+  bool random_pick_{false};
   bool global_mode_{false};
+  uint64_t seed_{0};
+  std::mt19937_64 rng_;
 };
 
 }  // namespace
@@ -1497,6 +1557,10 @@ std::unique_ptr<ExplorationBrain> createExplorationBrain(
   }
   if (brain_id == "vlm_frontier_choice_norad") {
     return std::make_unique<VlmFrontierChoiceBrain>(config, false, /*no_radius=*/true);
+  }
+  if (brain_id == "random_frontier") {
+    return std::make_unique<VlmFrontierChoiceBrain>(
+      config, false, /*no_radius=*/true, /*random_pick=*/true);
   }
   if (brain_id == "vlm_frontier_choice_global") {
     return std::make_unique<VlmFrontierChoiceBrain>(config, /*global_fallback=*/true);

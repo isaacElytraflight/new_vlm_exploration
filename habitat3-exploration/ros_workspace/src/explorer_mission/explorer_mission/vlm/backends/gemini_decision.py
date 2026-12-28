@@ -81,23 +81,56 @@ def _key_to_choice(key: str, n: int) -> Optional[int]:
     return None
 
 
-def _criteria(n: int) -> dict[str, str]:
+def _criteria(n: int, include_map: bool = True) -> dict[str, str]:
+    if include_map:
+        return {
+            _option_key(k, n): (
+                f"Frontier {k}: the purple circle labelled {k} on the map (camera view {k})"
+            )
+            for k in range(1, n + 1)
+        }
     return {
-        _option_key(k, n): (
-            f"Frontier {k}: the purple circle labelled {k} on the map (camera view {k})"
-        )
+        _option_key(k, n): f"Frontier {k}: camera view {k}"
         for k in range(1, n + 1)
     }
 
 
-def _infer_n(prompt: str, n_choices: Optional[int], n_images: Optional[int]) -> Optional[int]:
+def _n_from_prompt(prompt: str) -> Optional[int]:
+    match = _N_IN_PROMPT.search(prompt or "")
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
+def _include_map(prompt: str, n: Optional[int], n_images: Optional[int]) -> bool:
+    """True when Image 1 is the occupancy map (default). False for the map-off ablation."""
+    text = prompt or ""
+    if "Image 1 is the current top-down" in text or "top-down 2D occupancy map" in text:
+        return True
+    # Map-off choice prompt: camera views are Images 1..n, with no map claim.
+    if "are camera views facing frontiers" in text and "top-down" not in text:
+        return False
+    inferred = n if n is not None else _n_from_prompt(text)
+    if inferred is not None and n_images is not None and n_images == inferred and n_images > 0:
+        return False
+    return True
+
+
+def _infer_n(
+    prompt: str,
+    n_choices: Optional[int],
+    n_images: Optional[int],
+    include_map: bool = True,
+) -> Optional[int]:
     if n_choices is not None:
         return int(n_choices)
     match = _N_IN_PROMPT.search(prompt or "")
     if match is not None:
         return int(match.group(1))
-    if n_images is not None and n_images >= 2:
+    if n_images is not None and include_map and n_images >= 2:
         return n_images - 1
+    if n_images is not None and not include_map and n_images >= 1:
+        return n_images
     return None
 
 
@@ -109,7 +142,12 @@ def _image_block(data_b64: str) -> dict[str, str]:
     return {"type": "image", "data": data_b64, "mime_type": "image/jpeg"}
 
 
-def _build_input(history: Sequence[dict], instructions: str, images_b64: Sequence[str]) -> list[dict]:
+def _build_input(
+    history: Sequence[dict],
+    instructions: str,
+    images_b64: Sequence[str],
+    include_map: bool = True,
+) -> list[dict]:
     """Flatten chat history into ordered content blocks (the API has no roles)."""
     blocks: list[dict] = []
     for msg in history:
@@ -117,15 +155,20 @@ def _build_input(history: Sequence[dict], instructions: str, images_b64: Sequenc
             blocks.append(_text_block(f"Your answer was: {msg.get('content', '')}"))
             continue
         for image in msg.get("images") or []:
-            blocks.append(_text_block("Earlier map:"))
+            blocks.append(_text_block("Earlier map:" if include_map else "Earlier image:"))
             blocks.append(_image_block(image))
         blocks.append(_text_block(str(msg.get("content", ""))))
     if images_b64:
-        blocks.append(_text_block("Image 1 (map):"))
-        blocks.append(_image_block(images_b64[0]))
-        for index, image in enumerate(images_b64[1:], start=1):
-            blocks.append(_text_block(f"Image {index + 1} (camera view facing frontier {index}):"))
-            blocks.append(_image_block(image))
+        if include_map:
+            blocks.append(_text_block("Image 1 (map):"))
+            blocks.append(_image_block(images_b64[0]))
+            for index, image in enumerate(images_b64[1:], start=1):
+                blocks.append(_text_block(f"Image {index + 1} (camera view facing frontier {index}):"))
+                blocks.append(_image_block(image))
+        else:
+            for index, image in enumerate(images_b64, start=1):
+                blocks.append(_text_block(f"Image {index} (camera view facing frontier {index}):"))
+                blocks.append(_image_block(image))
     blocks.append(_text_block(instructions))
     return blocks
 
@@ -348,11 +391,15 @@ class GeminiDecisionBackend:
     ) -> str:
         self.reset_usage()
         del num_predict  # seam parity with Ollama / Gemini 4; the API has no decode budget
-        n = _infer_n(prompt, n_choices, None if images_b64 is None else len(images_b64))
+        n_images = None if images_b64 is None else len(images_b64)
+        include_map = _include_map(prompt, n_choices, n_images)
+        n = _infer_n(prompt, n_choices, n_images, include_map=include_map)
         if n != 1 and images_b64 is None:
             images_b64 = self._encode(images or [])
+            n_images = len(images_b64)
+            include_map = _include_map(prompt, n, n_images)
             if n is None:
-                n = _infer_n(prompt, None, len(images_b64))
+                n = _infer_n(prompt, None, n_images, include_map=include_map)
         if n == 1:
             return self._local_shortcut()
         if n is None or n < 2 or n > 255:
@@ -360,12 +407,13 @@ class GeminiDecisionBackend:
                 f"gemini_decision choice needs 2..255 options (or 1 local shortcut), got {n}"
             )
         images_b64 = list(images_b64 or [])
+        include_map = _include_map(prompt, n, len(images_b64))
         instructions = _choice_instructions(prompt)
-        blocks = _build_input(history, instructions, images_b64)
+        blocks = _build_input(history, instructions, images_b64, include_map=include_map)
         questions = {
             QUESTION_ID: {
                 "type": "choice",
-                "criteria": _criteria(n),
+                "criteria": _criteria(n, include_map=include_map),
                 "instructions": instructions,
             }
         }

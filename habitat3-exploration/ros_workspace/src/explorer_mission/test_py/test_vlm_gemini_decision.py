@@ -199,6 +199,52 @@ def test_request_shape_history_labels_and_padding():
     assert backend.last_retries == 0
 
 
+def prompt_for_map_off(n: int) -> str:
+    return (
+        f"Decision point 4. Images 1 to {n} are camera views facing frontiers 1 to {n}, "
+        f"in order. The frontiers are numbered 1 to {n} in the order of the camera views, "
+        "nearest first.\n\n"
+        "You are an autonomous exploration robot. Your goal is to map the environment "
+        "efficiently and completely. Which labeled frontier should you explore next to "
+        f"best achieve this goal? Please provide only the number of your chosen frontier. "
+        f"Answer with one integer from 1 to {n}."
+    )
+
+
+def test_map_off_labels_camera_views_not_map_positive():
+    """INCLUDE_MAP=0: first image is a camera view, not the occupancy map."""
+    prompt = prompt_for_map_off(3)
+    backend, client, _ = make([decision("f02", {"f01": 0.2, "f02": 0.5, "f03": 0.3})])
+    # vlm_node does not pass n_choices; n is inferred from the prompt.
+    assert backend.query_chat([], prompt, images_b64=[B64, B64, B64]) == "2"
+    call = client.calls[0]
+    texts = [b["text"] for b in call["input"] if b["type"] == "text"]
+    assert "Image 1 (map):" not in texts
+    assert texts[0] == "Image 1 (camera view facing frontier 1):"
+    assert texts[1] == "Image 2 (camera view facing frontier 2):"
+    assert texts[2] == "Image 3 (camera view facing frontier 3):"
+    instructions = call["questions"][QUESTION_ID]["instructions"]
+    assert "top-down" not in instructions.lower()
+    assert "on the map" not in instructions.lower()
+    for desc in call["questions"][QUESTION_ID]["criteria"].values():
+        assert "on the map" not in desc
+        assert "camera view" in desc
+
+
+def test_map_on_labels_stay_byte_identical_negative():
+    """Default map-included labeling is unchanged."""
+    prompt = prompt_for(2)
+    backend, client, _ = make([decision("f01")])
+    backend.query_chat([], prompt, images_b64=[B64, B64, B64], n_choices=2)
+    texts = [b["text"] for b in client.calls[0]["input"] if b["type"] == "text"]
+    assert texts[0] == "Image 1 (map):"
+    assert texts[1] == "Image 2 (camera view facing frontier 1):"
+    assert texts[2] == "Image 3 (camera view facing frontier 2):"
+    assert client.calls[0]["questions"][QUESTION_ID]["criteria"]["f01"] == (
+        "Frontier 1: the purple circle labelled 1 on the map (camera view 1)"
+    )
+
+
 def test_criteria_padding_for_12_and_105():
     wide = prompt_for(12)
     backend, client, _ = make([decision("f12", {"f01": 0.1, "f12": 0.9}, tokens=10)])
@@ -362,7 +408,7 @@ def test_get_backend_selects_gemini_decision_positive(monkeypatch):
 
 
 def test_get_backend_unknown_still_rejected_negative(monkeypatch):
-    monkeypatch.setenv("VLM_BACKEND", "openai")
+    monkeypatch.setenv("VLM_BACKEND", "not_a_backend")
     with pytest.raises(ValueError, match="Unknown VLM_BACKEND"):
         get_backend()
 

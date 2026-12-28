@@ -79,18 +79,57 @@ CHOICE_TASK_PROMPT = (
 )
 
 
-def build_choice_prompt(n: int, decision_index: int) -> str:
-    return (
-        f"Decision point {decision_index}. "
-        "Image 1 is the current top-down 2D occupancy map: white = free, black = "
-        "obstacle, gray = unknown. The blue line is your path so far, green dots are "
-        "places where you did a 360-degree scan, the red dot is you and the orange "
-        f"arrow is your heading. Purple circles labeled 1 to {n} are the candidate "
-        "frontiers (boundaries between known free space and unknown space). "
-        f"Images 2 to {n + 1} are camera views facing frontiers 1 to {n}, in order.\n\n"
-        + CHOICE_TASK_PROMPT
-        + f" Answer with one integer from 1 to {n}."
-    )
+def _env_flag(name: str, default: bool = True) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw not in {"0", "false", "no", "off"}
+
+
+def _history_turns_cfg(node: "VlmNode") -> int:
+    raw = os.getenv("VLM_CHOICE_HISTORY_TURNS")
+    if raw is not None and str(raw).strip() != "":
+        return int(raw)
+    return int(getattr(node, "_history_turns", 30))
+
+
+def build_choice_prompt(
+    n: int,
+    decision_index: int,
+    *,
+    include_map: bool = True,
+    include_views: bool = True,
+) -> str:
+    parts = [f"Decision point {decision_index}. "]
+    if include_map:
+        parts.append(
+            "Image 1 is the current top-down 2D occupancy map: white = free, black = "
+            "obstacle, gray = unknown. The blue line is your path so far, green dots are "
+            "places where you did a 360-degree scan, the red dot is you and the orange "
+            f"arrow is your heading. Purple circles labeled 1 to {n} are the candidate "
+            "frontiers (boundaries between known free space and unknown space). "
+        )
+        if include_views:
+            parts.append(
+                f"Images 2 to {n + 1} are camera views facing frontiers 1 to {n}, in order.\n\n"
+            )
+        else:
+            parts.append(
+                f"The frontiers are numbered 1 to {n} on the map, nearest first.\n\n"
+            )
+        task = CHOICE_TASK_PROMPT
+    else:
+        parts.append(
+            f"Images 1 to {n} are camera views facing frontiers 1 to {n}, in order. "
+            f"The frontiers are numbered 1 to {n} in the order of the camera views, "
+            "nearest first.\n\n"
+        )
+        task = (
+            "You are an autonomous exploration robot. Your goal is to map the environment "
+            "efficiently and completely. Which labeled frontier should you explore next to "
+            "best achieve this goal? Please provide only the number of your chosen frontier."
+        )
+    return "".join(parts) + task + f" Answer with one integer from 1 to {n}."
 
 
 def parse_choice(text: str, n: int) -> int | None:
@@ -225,10 +264,18 @@ def _selected_brain() -> str:
 
 
 def _redact_api_key(text: str) -> str:
-    """Drop GEMINI_API_KEY from anything that might be logged. Never log the key."""
-    key = os.getenv("GEMINI_API_KEY", "").strip()
-    if key and text:
-        return text.replace(key, "<redacted>")
+    """Drop API keys from anything that might be logged. Never log the key."""
+    if not text:
+        return text
+    names = ["GEMINI_API_KEY"]
+    key_env = os.getenv("VLM_OPENAI_API_KEY_ENV", "OPENROUTER_API_KEY").strip() or "OPENROUTER_API_KEY"
+    names.append(key_env)
+    for name in names:
+        key = os.getenv(name, "").strip()
+        if key:
+            text = text.replace(key, "<redacted>")
+    text = re.sub(r"sk-[A-Za-z0-9_\-]+", "<redacted>", text)
+    text = re.sub(r"Bearer\s+\S+", "Bearer <redacted>", text, flags=re.IGNORECASE)
     return text
 
 
@@ -239,7 +286,16 @@ def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
     views = [(fid, img) for fid, img in zip(ids, goal.images) if fid != MAP_IMAGE_ID]
     n = len(views)
     node._decisions += 1
-    prompt = build_choice_prompt(n, node._decisions)
+    include_map = _env_flag("VLM_CHOICE_INCLUDE_MAP", True)
+    include_views = _env_flag("VLM_CHOICE_INCLUDE_VIEWS", True)
+    if not include_map and not include_views:
+        include_map = True
+        node.get_logger().warning(
+            "VLM_CHOICE_INCLUDE_MAP=0 and VLM_CHOICE_INCLUDE_VIEWS=0; sending the map"
+        )
+    prompt = build_choice_prompt(
+        n, node._decisions, include_map=include_map, include_views=include_views
+    )
     started = time.perf_counter()
     raw = ""
     error = ""
@@ -247,19 +303,35 @@ def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
     query_chat = getattr(node._backend, "query_chat", None)
     getattr(node._backend, "reset_usage", lambda: None)()
     map_b64 = ""
+    history_turns = _history_turns_cfg(node)
+    history_to_send: list[dict] = [] if history_turns <= 0 else list(node._history)
+    n_images_sent = 0
     try:
         if query_chat is not None:
             max_edge = int(os.getenv("VLM_LOCAL_MAX_EDGE", "512"))
             map_b64 = compressed_to_base64_jpeg(map_img, max_edge=max_edge)
-            imgs = [map_b64] + [compressed_to_base64_jpeg(img, max_edge=max_edge) for _, img in views]
-            raw = query_chat(node._history, prompt, images_b64=imgs,
+            imgs: list[str] = []
+            if include_map:
+                imgs.append(map_b64)
+            if include_views:
+                imgs.extend(
+                    compressed_to_base64_jpeg(img, max_edge=max_edge) for _, img in views
+                )
+            n_images_sent = len(imgs)
+            raw = query_chat(history_to_send, prompt, images_b64=imgs,
                              num_predict=int(os.getenv("VLM_CHOICE_NUM_PREDICT", "24")))
         else:
-            raw = node._backend.query(
-                prompt,
-                [("Image 1: map.", map_img)]
-                + [(f"Image {i + 2}: frontier {i + 1}.", img) for i, (_, img) in enumerate(views)],
-            )
+            labeled: list = []
+            image_no = 1
+            if include_map:
+                labeled.append((f"Image {image_no}: map.", map_img))
+                image_no += 1
+            if include_views:
+                for i, (_, img) in enumerate(views):
+                    labeled.append((f"Image {image_no}: frontier {i + 1}.", img))
+                    image_no += 1
+            n_images_sent = len(labeled)
+            raw = node._backend.query(prompt, labeled)
         choice = parse_choice(raw, n)
     except Exception as exc:  # noqa: BLE001
         error = _redact_api_key(str(exc))
@@ -273,23 +345,28 @@ def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
     # Session memory (thesis: persistent chat). The last VLM_CHOICE_HISTORY_IMAGES
     # turns keep their map image; older turns and all camera views are text only,
     # so the session fits num_ctx on a 6 GB laptop GPU.
+    # VLM_CHOICE_HISTORY_TURNS=0 means no history is stored or sent.
     keep_imgs = int(os.getenv("VLM_CHOICE_HISTORY_IMAGES", "2"))
-    turn = {"role": "user", "content": (
-        f"Decision point {node._decisions}: {n} candidate frontiers"
-        + (" (map shown; camera views omitted from memory)." if keep_imgs > 0 and map_b64
-           else " (map and camera views omitted from memory).")
-    )}
-    if keep_imgs > 0 and map_b64:
-        turn["images"] = [map_b64]
-    node._history.append(turn)
-    node._history.append({"role": "assistant", "content": str(choice)})
-    if node._history_turns > 0:
-        node._history = node._history[-2 * node._history_turns:]
-    user_turns = [m for m in node._history if m["role"] == "user"]
-    for m in user_turns[:-keep_imgs] if keep_imgs > 0 else user_turns:
-        if m.pop("images", None) is not None:
-            m["content"] = m["content"].replace("(map shown;", "(map and").replace(
-                "camera views omitted", "camera views omitted")
+    if history_turns > 0:
+        shown_map = include_map and keep_imgs > 0 and map_b64
+        turn = {"role": "user", "content": (
+            f"Decision point {node._decisions}: {n} candidate frontiers"
+            + (" (map shown; camera views omitted from memory)." if shown_map
+               else " (map and camera views omitted from memory).")
+        )}
+        if shown_map:
+            turn["images"] = [map_b64]
+        node._history.append(turn)
+        node._history.append({"role": "assistant", "content": str(choice)})
+        node._history = node._history[-2 * history_turns:]
+        user_turns = [m for m in node._history if m["role"] == "user"]
+        for m in user_turns[:-keep_imgs] if keep_imgs > 0 else user_turns:
+            if m.pop("images", None) is not None:
+                m["content"] = m["content"].replace("(map shown;", "(map and").replace(
+                    "camera views omitted", "camera views omitted")
+        if not include_map:
+            for m in node._history:
+                m.pop("images", None)
     record = {
         "t": time.time(), "seed": _spawn_seed(), "brain": _selected_brain(),
         "decision": node._decisions,
@@ -297,6 +374,11 @@ def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
         "fallback": fallback, "latency_s": round(latency, 3), "raw": raw[:200],
         "error": error[:200], "model": node._backend.model_label,
         "prompt_tokens": getattr(node._backend, "last_prompt_tokens", None),
+        "history_turns_cfg": history_turns,
+        "history_msgs_sent": len(history_to_send),
+        "include_map": include_map,
+        "include_views": include_views,
+        "n_images_sent": n_images_sent,
     }
     usage = getattr(node._backend, "last_usage", None)
     if usage is not None or hasattr(node._backend, "last_retries"):
@@ -310,6 +392,10 @@ def _execute_choice_impl(node: "VlmNode", goal_handle, goal, feedback):
             "thinking_tokens": usage.get("thinking_tokens", 0),
             "retries": getattr(node._backend, "last_retries", 0),
         })
+    if hasattr(node._backend, "last_cost") and node._backend.last_cost is not None:
+        record["cost"] = node._backend.last_cost
+    if hasattr(node._backend, "last_latency_s") and node._backend.last_latency_s is not None:
+        record["backend_latency_s"] = node._backend.last_latency_s
     decision = getattr(node._backend, "last_decision", None)
     if isinstance(decision, dict) and "probabilities" in decision and "confidence" in decision:
         # Decision 1 only. Other backends have no last_decision, so their records
@@ -365,8 +451,8 @@ def main(args=None) -> None:
     logger = rclpy.logging.get_logger("vlm_server")
     try:
         node = VlmNode()
-    except (GeminiApiKeyError, GeminiBackendError, OllamaBackendError, ValueError) as exc:
-        logger.fatal(str(exc))
+    except (GeminiApiKeyError, GeminiBackendError, OllamaBackendError, RuntimeError, ValueError) as exc:
+        logger.fatal(_redact_api_key(str(exc)))
         rclpy.shutdown()
         raise SystemExit(1) from exc
     try:

@@ -46,6 +46,16 @@ def antistuck_params_yaml(profile: Any) -> str:
             if int(getattr(profile, "min_contour_pixels", 0) or 0) > 0
             else ""
         )
+        + (
+            f"    choice_blacklist_radius_m: {float(profile.choice_blacklist_radius_m)}\n"
+            if getattr(profile, "choice_blacklist_radius_m", None) is not None
+            else ""
+        )
+        + (
+            f"    choice_max_frontiers: {int(profile.choice_max_frontiers)}\n"
+            if getattr(profile, "choice_max_frontiers", None) is not None
+            else ""
+        )
     ) + _gridmap_split_yaml(profile)
 
 

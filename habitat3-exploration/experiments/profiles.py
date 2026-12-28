@@ -16,6 +16,7 @@ CANONICAL_BRAINS = frozenset(
         "vlm_frontier_choice",
         "vlm_frontier_choice_global",
         "vlm_frontier_choice_norad",
+        "random_frontier",
     }
 )
 
@@ -30,6 +31,7 @@ BRAIN_ALIASES: Dict[str, str] = {
     "aitha_vlm": "vlm_frontier_choice",
     "vlm_frontier_choice_global": "vlm_frontier_choice_global",
     "vlm_frontier_choice_norad": "vlm_frontier_choice_norad",
+    "random_frontier": "random_frontier",
 }
 
 
@@ -71,9 +73,18 @@ class ExplorationProfile:
     split_optimistic_global: bool = True
     # 0 keeps the node default (15 px). Aitha 2025 uses 20.
     min_contour_pixels: int = 0
+    # None = leave the node default (0.15 m / 5). Emitted into params yaml only
+    # when an algorithms[] cell sets the key, so existing files stay identical.
+    choice_blacklist_radius_m: float | None = None
+    choice_max_frontiers: int | None = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        if payload.get("choice_blacklist_radius_m") is None:
+            payload.pop("choice_blacklist_radius_m", None)
+        if payload.get("choice_max_frontiers") is None:
+            payload.pop("choice_max_frontiers", None)
+        return payload
 
 
 PROFILES: Dict[str, ExplorationProfile] = {
@@ -121,6 +132,8 @@ def default_profile_for_brain(brain_id: str) -> ExplorationProfile:
         "from map + views; DP-list backtracking; 0.15 m blacklist.",
         "vlm_frontier_choice_norad": "vlm_frontier_choice without the 3 m radius: the 5 "
         "closest frontiers anywhere; ends when none are left.",
+        "random_frontier": "Same live candidate set as vlm_frontier_choice_norad; "
+        "uniform random pick among >=2 candidates; no VLM.",
         "vlm_frontier_choice_global": "vlm_frontier_choice + completeness fallback: when the "
         "DP list is empty, the 5 closest frontiers anywhere become VLM candidates.",
     }
@@ -175,6 +188,7 @@ def _overlay_antistuck(base: ExplorationProfile, algo: Mapping[str, Any]) -> Exp
         "step_budget",
         "split_replan_translate_steps",
         "min_contour_pixels",
+        "choice_max_frontiers",
     )
     floats = (
         "optimistic_inflation_m",
@@ -187,6 +201,7 @@ def _overlay_antistuck(base: ExplorationProfile, algo: Mapping[str, Any]) -> Exp
         "split_waypoint_spacing_m",
         "split_recovery_radius_m",
         "local_window_m",
+        "choice_blacklist_radius_m",
     )
     bools = (
         "optimistic_plan",

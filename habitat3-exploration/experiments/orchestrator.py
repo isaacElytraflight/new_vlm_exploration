@@ -49,7 +49,22 @@ EPISODE_ENV_PASSTHROUGH = (
     "VLM_GEMINI_DECISION_MAX_RETRY_S",
     "VLM_GEMINI_DECISION_BACKOFF_S",
     "VLM_GEMINI_DECISION_MAX_TRIES",
+    "VLM_CHOICE_HISTORY_TURNS",
+    "VLM_CHOICE_HISTORY_IMAGES",
+    "VLM_CHOICE_INCLUDE_MAP",
+    "VLM_CHOICE_INCLUDE_VIEWS",
+    "VLM_OPENAI_BASE_URL",
+    "VLM_OPENAI_MODEL",
+    "VLM_OPENAI_API_KEY_ENV",
+    "VLM_OPENAI_TIMEOUT_S",
+    "VLM_OPENAI_MAX_TRIES",
+    "VLM_OPENAI_BACKOFF_S",
+    "VLM_OPENAI_MAX_TOKENS",
+    "VLM_OPENAI_TEMPERATURE",
 )
+
+
+_OPENAI_COMPAT_BACKENDS = frozenset({"openai_compat", "openrouter", "openai"})
 
 
 def gemini_key_passthrough() -> bool:
@@ -64,11 +79,27 @@ def gemini_key_passthrough() -> bool:
     )
 
 
+def openai_compat_key_name() -> str:
+    """Env var name that holds the OpenAI-compat key. Never returns the value."""
+    return os.environ.get("VLM_OPENAI_API_KEY_ENV", "").strip() or "OPENROUTER_API_KEY"
+
+
+def openai_compat_key_passthrough() -> bool:
+    """True when the named OpenAI-compat key should be forwarded by name only."""
+    backend = os.environ.get("VLM_BACKEND", "").strip().lower()
+    if backend not in _OPENAI_COMPAT_BACKENDS:
+        return False
+    name = openai_compat_key_name()
+    return bool(os.environ.get(name, "").strip())
+
+
 def docker_exec_argv(container: str, script: str) -> list[str]:
     """`docker exec` argv. The API key, when forwarded, is a name with no value."""
     cmd = ["docker", "exec"]
     if gemini_key_passthrough():
         cmd.extend(["-e", "GEMINI_API_KEY"])
+    if openai_compat_key_passthrough():
+        cmd.extend(["-e", openai_compat_key_name()])
     cmd.extend([container, "bash", "-lc", script])
     return cmd
 
@@ -137,7 +168,7 @@ def build_tmux_episode_start_cmd(env_file: str) -> str:
     variable, and new sessions copy the server environment, not the client's.
     """
     reset = ""
-    if gemini_key_passthrough():
+    if gemini_key_passthrough() or openai_compat_key_passthrough():
         reset = "tmux kill-server 2>/dev/null || true; sleep 0.5; "
     return (
         reset

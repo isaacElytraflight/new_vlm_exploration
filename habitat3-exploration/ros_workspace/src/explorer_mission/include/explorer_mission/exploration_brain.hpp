@@ -179,7 +179,8 @@ public:
 constexpr uint32_t kVlmMapImageId = 0xFFFFFFFFu;
 
 /// Factory: `vlm_tree_dfs` (+ alias `vlm_dfs`), `greedy_nearest`,
-/// `vlm_frontier_graph`, `vlm_choice_dijkstra`, `vlm_frontier_choice` (Aitha 2025).
+/// `vlm_frontier_graph`, `vlm_choice_dijkstra`, `vlm_frontier_choice` (Aitha 2025),
+/// `vlm_frontier_choice_norad`, `random_frontier`.
 std::unique_ptr<ExplorationBrain> createExplorationBrain(
   const std::string & brain_id,
   const ExplorationBrainConfig & config = {});

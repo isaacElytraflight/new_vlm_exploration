@@ -109,7 +109,7 @@ def test_get_backend_gemini_rest_legacy(monkeypatch):
 
 
 def test_get_backend_unknown_negative(monkeypatch):
-    monkeypatch.setenv("VLM_BACKEND", "openai")
+    monkeypatch.setenv("VLM_BACKEND", "not_a_backend")
     with pytest.raises(ValueError, match="Unknown VLM_BACKEND"):
         get_backend()
 
@@ -218,3 +218,215 @@ def test_rating_failure_soft_score_positive():
 def test_harness_negative_control():
     with pytest.raises(AssertionError):
         assert 1 == 2
+
+
+class _FakeChatBackend:
+    name = "fake"
+    model_label = "fake-model"
+
+    def __init__(self, answer: str = "2") -> None:
+        self.answer = answer
+        self.calls: list[dict] = []
+
+    def query_chat(self, history, prompt, images=None, num_predict=None, images_b64=None, n_choices=None):
+        self.calls.append(
+            {
+                "history": list(history),
+                "prompt": prompt,
+                "images_b64": list(images_b64 or []),
+            }
+        )
+        return self.answer
+
+    def query(self, prompt, images):
+        self.calls.append({"history": [], "prompt": prompt, "images": list(images)})
+        return self.answer
+
+
+def _choice_node(backend, tmp_path, history=None, history_turns=30):
+    import types as pytypes
+
+    log = tmp_path / "choices.jsonl"
+    published = []
+    logger = pytypes.SimpleNamespace(info=lambda *_: None, warning=lambda *_: None)
+    node = pytypes.SimpleNamespace(
+        _backend=backend,
+        _history=list(history or []),
+        _decisions=0,
+        _history_turns=history_turns,
+        _choice_log=str(log),
+        _scores_pub=pytypes.SimpleNamespace(publish=published.append),
+        get_logger=lambda: logger,
+    )
+    return node, log, published
+
+
+def _run_choice(backend, tmp_path, monkeypatch, n=3, history=None, history_turns=30):
+    pytest.importorskip("rclpy")
+    from explorer_mission.vlm import vlm_node as vn
+
+    monkeypatch.setattr(vn, "_spawn_seed", lambda: "")
+    monkeypatch.setattr(vn, "_selected_brain", lambda: "vlm_frontier_choice_norad")
+    monkeypatch.setenv("VLM_CHOICE_DUMP_DIR", str(tmp_path / "dbg"))
+    monkeypatch.setenv("VLM_CHOICE_DUMP_FIRST", "0")
+    node, log, published = _choice_node(backend, tmp_path, history=history, history_turns=history_turns)
+    goal = __import__("types").SimpleNamespace(
+        frontier_ids=[vn.MAP_IMAGE_ID] + list(range(10, 10 + n)),
+        images=[_jpeg_msg() for _ in range(n + 1)],
+    )
+    gh = __import__("types").SimpleNamespace(publish_feedback=lambda *_: None, succeed=lambda: None)
+    vn._execute_choice_impl(node, gh, goal, __import__("types").SimpleNamespace(status=0))
+    recs = [json.loads(line) for line in log.read_text().splitlines()]
+    return recs, node, backend
+
+
+@pytest.mark.skipif(not HAS_PIL, reason="Pillow required")
+def test_choice_history_zero_sends_no_history_positive(tmp_path, monkeypatch):
+    monkeypatch.setenv("VLM_CHOICE_HISTORY_TURNS", "0")
+    prior = [
+        {"role": "user", "content": "old", "images": ["abc"]},
+        {"role": "assistant", "content": "1"},
+    ]
+    backend = _FakeChatBackend("2")
+    recs, node, backend = _run_choice(
+        backend, tmp_path, monkeypatch, history=prior, history_turns=0
+    )
+    assert backend.calls[0]["history"] == []
+    assert recs[0]["history_turns_cfg"] == 0
+    assert recs[0]["history_msgs_sent"] == 0
+    assert node._history == prior
+
+
+@pytest.mark.skipif(not HAS_PIL, reason="Pillow required")
+def test_choice_history_default_still_sends_prior_turns_negative(tmp_path, monkeypatch):
+    monkeypatch.delenv("VLM_CHOICE_HISTORY_TURNS", raising=False)
+    prior = [
+        {"role": "user", "content": "old"},
+        {"role": "assistant", "content": "1"},
+    ]
+    backend = _FakeChatBackend("2")
+    recs, node, backend = _run_choice(
+        backend, tmp_path, monkeypatch, history=prior, history_turns=30
+    )
+    assert backend.calls[0]["history"] == prior
+    assert recs[0]["history_msgs_sent"] == 2
+    assert len(node._history) == 4
+
+
+@pytest.mark.skipif(not HAS_PIL, reason="Pillow required")
+def test_choice_include_map_zero_drops_map_and_prompt_claim_positive(tmp_path, monkeypatch):
+    monkeypatch.setenv("VLM_CHOICE_INCLUDE_MAP", "0")
+    monkeypatch.setenv("VLM_CHOICE_INCLUDE_VIEWS", "1")
+    backend = _FakeChatBackend("1")
+    recs, _, backend = _run_choice(backend, tmp_path, monkeypatch, n=3)
+    prompt = backend.calls[0]["prompt"]
+    assert "Image 1 is the current top-down" not in prompt
+    assert "Images 1 to 3 are camera views facing frontiers 1 to 3" in prompt
+    assert "Answer with one integer from 1 to 3" in prompt
+    assert recs[0]["include_map"] is False
+    assert recs[0]["include_views"] is True
+    assert recs[0]["n_images_sent"] == 3
+    assert len(backend.calls[0]["images_b64"]) == 3
+
+
+@pytest.mark.skipif(not HAS_PIL, reason="Pillow required")
+def test_choice_include_views_zero_drops_views_and_prompt_positive(tmp_path, monkeypatch):
+    monkeypatch.setenv("VLM_CHOICE_INCLUDE_MAP", "1")
+    monkeypatch.setenv("VLM_CHOICE_INCLUDE_VIEWS", "0")
+    backend = _FakeChatBackend("1")
+    recs, _, backend = _run_choice(backend, tmp_path, monkeypatch, n=3)
+    prompt = backend.calls[0]["prompt"]
+    assert "camera views" not in prompt.lower()
+    assert "Images 2 to" not in prompt
+    assert "Image 1 is the current top-down" in prompt
+    assert recs[0]["include_views"] is False
+    assert recs[0]["n_images_sent"] == 1
+    assert len(backend.calls[0]["images_b64"]) == 1
+
+
+@pytest.mark.skipif(not HAS_PIL, reason="Pillow required")
+def test_choice_both_image_toggles_off_falls_back_to_map_negative(tmp_path, monkeypatch):
+    monkeypatch.setenv("VLM_CHOICE_INCLUDE_MAP", "0")
+    monkeypatch.setenv("VLM_CHOICE_INCLUDE_VIEWS", "0")
+    backend = _FakeChatBackend("1")
+    recs, _, backend = _run_choice(backend, tmp_path, monkeypatch, n=2)
+    assert recs[0]["include_map"] is True
+    assert recs[0]["n_images_sent"] == 1
+    assert "Image 1 is the current top-down" in backend.calls[0]["prompt"]
+
+
+@pytest.mark.skipif(not HAS_PIL, reason="Pillow required")
+def test_choice_record_fields_present_positive(tmp_path, monkeypatch):
+    monkeypatch.delenv("VLM_CHOICE_INCLUDE_MAP", raising=False)
+    monkeypatch.delenv("VLM_CHOICE_INCLUDE_VIEWS", raising=False)
+    backend = _FakeChatBackend("3")
+    recs, _, _ = _run_choice(backend, tmp_path, monkeypatch, n=3)
+    rec = recs[0]
+    for key in (
+        "history_turns_cfg",
+        "history_msgs_sent",
+        "include_map",
+        "include_views",
+        "n_images_sent",
+        "choice",
+        "n_candidates",
+    ):
+        assert key in rec
+    assert rec["include_map"] is True
+    assert rec["include_views"] is True
+    assert rec["n_images_sent"] == 4
+    assert rec["choice"] == 3
+
+
+class _FakeQueryOnlyBackend:
+    name = "fake_query"
+    model_label = "fake-query-model"
+
+    def __init__(self, answer: str = "1") -> None:
+        self.answer = answer
+        self.calls: list[dict] = []
+
+    def query(self, prompt, images):
+        self.calls.append({"prompt": prompt, "images": list(images)})
+        return self.answer
+
+
+@pytest.mark.skipif(not HAS_PIL, reason="Pillow required")
+def test_n_images_sent_counts_current_request_only_positive(tmp_path, monkeypatch):
+    monkeypatch.delenv("VLM_CHOICE_HISTORY_TURNS", raising=False)
+    prior = [
+        {"role": "user", "content": "old", "images": ["hist"]},
+        {"role": "assistant", "content": "1"},
+    ]
+    backend = _FakeChatBackend("2")
+    recs, _, backend = _run_choice(
+        backend, tmp_path, monkeypatch, n=3, history=prior, history_turns=30
+    )
+    assert len(backend.calls[0]["images_b64"]) == 4
+    assert recs[0]["n_images_sent"] == 4
+    assert recs[0]["history_msgs_sent"] == 2
+
+
+@pytest.mark.skipif(not HAS_PIL, reason="Pillow required")
+def test_n_images_sent_legacy_query_matches_current_images_positive(tmp_path, monkeypatch):
+    monkeypatch.delenv("VLM_CHOICE_INCLUDE_MAP", raising=False)
+    monkeypatch.delenv("VLM_CHOICE_INCLUDE_VIEWS", raising=False)
+    backend = _FakeQueryOnlyBackend("1")
+    recs, _, backend = _run_choice(backend, tmp_path, monkeypatch, n=3)
+    assert len(backend.calls[0]["images"]) == 4
+    assert recs[0]["n_images_sent"] == 4
+
+
+@pytest.mark.skipif(not HAS_PIL, reason="Pillow required")
+def test_n_images_sent_does_not_count_history_images_negative(tmp_path, monkeypatch):
+    monkeypatch.delenv("VLM_CHOICE_HISTORY_TURNS", raising=False)
+    prior = [
+        {"role": "user", "content": "old", "images": ["hist-a", "hist-b"]},
+        {"role": "assistant", "content": "1"},
+    ]
+    backend = _FakeChatBackend("1")
+    recs, _, _ = _run_choice(
+        backend, tmp_path, monkeypatch, n=2, history=prior, history_turns=30
+    )
+    # Current request is map + 2 views. History images must not inflate the field.
+    assert recs[0]["n_images_sent"] == 3

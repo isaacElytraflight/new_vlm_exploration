@@ -1,0 +1,101 @@
+# Wave 1 ICRA brain comparison (JR-11).
+# Canon nav: gridmap split + split_optimistic_global defaults.
+# The runner has no per-cell backend/env support, and run folders are named
+# {algorithm_id}_seed{seed} (no scene). Give every cell a distinct id.
+# Full run: one campaign per scene (experiment-id suffix per scene) to avoid
+# folder collisions.
+#
+#   python3 -m experiments.run_experiment experiments/configs/wave1_icra.yaml --dry-run
+#
+# Host env per cell (set before launching that cell; not encoded in YAML):
+#   greedy_gridmap_split_opt     — no VLM
+#   random_frontier              — no VLM
+#   vlm_aitha_norad              — VLM_BACKEND=gemini
+#   vlm_aitha_norad_qwen         — VLM_BACKEND=local  VLM_LOCAL_MODEL=qwen3-vl:4b-instruct
+#   vlm_aitha_norad_gpt          — VLM_BACKEND=openai_compat  VLM_OPENAI_MODEL=<TBD by Isaac>
+#   vlm_aitha_norad_claude       — VLM_BACKEND=openai_compat  VLM_OPENAI_MODEL=<TBD by Isaac>
+#   vlm_aitha_norad_grok         — VLM_BACKEND=openai_compat  VLM_OPENAI_MODEL=<TBD by Isaac>
+#   vlm_aitha_norad_nohistory    — VLM_BACKEND=gemini  VLM_CHOICE_HISTORY_TURNS=0
+#   vlm_aitha_norad_nomap        — VLM_BACKEND=gemini  VLM_CHOICE_INCLUDE_MAP=0
+#   vlm_aitha_norad_maponly      — VLM_BACKEND=gemini  VLM_CHOICE_INCLUDE_VIEWS=0
+#   vlm_aitha_norad_noblacklist  — VLM_BACKEND=gemini  choice_blacklist_radius_m: 0
+
+experiment_id: wave1_icra
+n_runs_per_cell: 20
+timeout_s: 900
+success_coverage: 0.80
+plateau_stop_s: 180
+artifact_root: sim/data/experiments
+
+eval:
+  fov_deg: 90
+  reveal_radius_m: 5.0
+
+algorithms:
+  - id: greedy_gridmap_split_opt
+    brain: greedy_nearest
+    gt_navmesh_check: true
+
+  - id: random_frontier
+    brain: random_frontier
+    gt_navmesh_check: true
+    min_contour_pixels: 20
+
+  - id: vlm_aitha_norad
+    brain: vlm_frontier_choice_norad
+    gt_navmesh_check: true
+    min_contour_pixels: 20
+
+  - id: vlm_aitha_norad_qwen
+    brain: vlm_frontier_choice_norad
+    gt_navmesh_check: true
+    min_contour_pixels: 20
+
+  - id: vlm_aitha_norad_gpt
+    brain: vlm_frontier_choice_norad
+    gt_navmesh_check: true
+    min_contour_pixels: 20
+
+  - id: vlm_aitha_norad_claude
+    brain: vlm_frontier_choice_norad
+    gt_navmesh_check: true
+    min_contour_pixels: 20
+
+  - id: vlm_aitha_norad_grok
+    brain: vlm_frontier_choice_norad
+    gt_navmesh_check: true
+    min_contour_pixels: 20
+
+  - id: vlm_aitha_norad_nohistory
+    brain: vlm_frontier_choice_norad
+    gt_navmesh_check: true
+    min_contour_pixels: 20
+
+  - id: vlm_aitha_norad_nomap
+    brain: vlm_frontier_choice_norad
+    gt_navmesh_check: true
+    min_contour_pixels: 20
+
+  - id: vlm_aitha_norad_maponly
+    brain: vlm_frontier_choice_norad
+    gt_navmesh_check: true
+    min_contour_pixels: 20
+
+  - id: vlm_aitha_norad_noblacklist
+    brain: vlm_frontier_choice_norad
+    gt_navmesh_check: true
+    min_contour_pixels: 20
+    choice_blacklist_radius_m: 0
+
+scenes:
+  - JmbYfDe2QKZ
+  - 17DRP5sb8fy
+  - 8WUmhLawc2A
+  - q9vSo1VnCiC
+  - JeFG25nYj2p
+  - zsNo4HB9uLZ
+  - 2azQ1b91cZZ
+
+seeds:
+  mode: sequential
+  start: 0

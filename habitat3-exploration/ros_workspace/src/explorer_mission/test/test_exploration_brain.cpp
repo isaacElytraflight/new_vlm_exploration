@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <cstdlib>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -835,6 +837,181 @@ TEST(VlmFrontierChoiceNorad, CapStaysOnNearestFiveWithoutFailures_Negative)
   auto live = brain->liveFrontierIds();
   std::sort(live.begin(), live.end());
   EXPECT_EQ(live, (std::vector<uint32_t>{1u, 2u, 3u, 4u, 5u}));
+}
+
+namespace
+{
+
+void setSpawnSeedEnv(const char * value)
+{
+  if (value == nullptr) {
+    unsetenv("HABITAT_SPAWN_SEED");
+  } else {
+    setenv("HABITAT_SPAWN_SEED", value, 1);
+  }
+}
+
+std::vector<explorer_mission::FrontierCandidate> numberedFrontiers(uint32_t n)
+{
+  std::vector<explorer_mission::FrontierCandidate> fronts;
+  for (uint32_t i = 1; i <= n; ++i) {
+    explorer_mission::FrontierCandidate c;
+    c.id = i;
+    c.position = cv::Point2f(static_cast<float>(i) * 2.f, 0.f);
+    fronts.push_back(c);
+  }
+  return fronts;
+}
+
+}  // namespace
+
+TEST(RandomFrontierBrain, FactoryCreatesWithoutVlm_Positive)
+{
+  const std::unique_ptr<ExplorationBrain> brain = createExplorationBrain("random_frontier");
+  ASSERT_NE(brain, nullptr);
+  EXPECT_EQ(brain->id(), "random_frontier");
+  EXPECT_FALSE(brain->wantsVlmScores());
+  EXPECT_FALSE(brain->wantsMapImage());
+  EXPECT_FALSE(brain->usesFrontierTree());
+}
+
+TEST(RandomFrontierBrain, SameCandidateSetAsNorad_Positive)
+{
+  explorer_mission::ExplorationBrainConfig cfg;
+  cfg.choice_max_frontiers = 5;
+  cfg.choice_blacklist_radius_m = 0.15f;
+  const auto fronts = numberedFrontiers(8);
+  auto norad = createExplorationBrain("vlm_frontier_choice_norad", cfg);
+  auto rnd = createExplorationBrain("random_frontier", cfg);
+  norad->onEpisodeStart(cv::Point2f(0.f, 0.f));
+  rnd->onEpisodeStart(cv::Point2f(0.f, 0.f));
+  norad->setRobotPose(cv::Point2f(0.f, 0.f));
+  rnd->setRobotPose(cv::Point2f(0.f, 0.f));
+  norad->onFrontiersDetected(fronts);
+  rnd->onFrontiersDetected(fronts);
+  auto a = norad->liveFrontierIds();
+  auto b = rnd->liveFrontierIds();
+  std::sort(a.begin(), a.end());
+  std::sort(b.begin(), b.end());
+  EXPECT_EQ(a, b);
+  EXPECT_EQ(a, (std::vector<uint32_t>{1u, 2u, 3u, 4u, 5u}));
+}
+
+TEST(RandomFrontierBrain, PicksReproducibleForSameSeed_Positive)
+{
+  setSpawnSeedEnv("7");
+  const auto fronts = numberedFrontiers(5);
+  auto run = [&]() {
+    auto brain = createExplorationBrain("random_frontier");
+    brain->onEpisodeStart(cv::Point2f(0.f, 0.f));
+    std::vector<uint32_t> picks;
+    for (int i = 0; i < 8; ++i) {
+      brain->setRobotPose(cv::Point2f(0.f, 0.f));
+      brain->onFrontiersDetected(fronts);
+      const auto d = brain->selectNextGoal(BrainContext{cv::Point2f(0.f, 0.f)});
+      picks.push_back(d.goal_id);
+    }
+    return picks;
+  };
+  EXPECT_EQ(run(), run());
+}
+
+TEST(RandomFrontierBrain, SequenceDiffersAcrossSomeSeeds_Positive)
+{
+  const auto fronts = numberedFrontiers(5);
+  auto firstPick = [&](const char * seed) {
+    setSpawnSeedEnv(seed);
+    auto brain = createExplorationBrain("random_frontier");
+    brain->onEpisodeStart(cv::Point2f(0.f, 0.f));
+    brain->setRobotPose(cv::Point2f(0.f, 0.f));
+    brain->onFrontiersDetected(fronts);
+    return brain->selectNextGoal(BrainContext{cv::Point2f(0.f, 0.f)}).goal_id;
+  };
+  const uint32_t a = firstPick("1");
+  bool differed = false;
+  for (int s = 2; s <= 20; ++s) {
+    if (firstPick(std::to_string(s).c_str()) != a) {
+      differed = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(differed);
+}
+
+TEST(RandomFrontierBrain, PicksSpreadOverCandidates_Positive)
+{
+  setSpawnSeedEnv("11");
+  const auto fronts = numberedFrontiers(5);
+  auto brain = createExplorationBrain("random_frontier");
+  brain->onEpisodeStart(cv::Point2f(0.f, 0.f));
+  std::set<uint32_t> seen;
+  for (int i = 0; i < 40; ++i) {
+    brain->setRobotPose(cv::Point2f(0.f, 0.f));
+    brain->onFrontiersDetected(fronts);
+    const auto d = brain->selectNextGoal(BrainContext{cv::Point2f(0.f, 0.f)});
+    ASSERT_EQ(d.action, BrainAction::kNavigateTo);
+    seen.insert(d.goal_id);
+    EXPECT_NE(d.detail.find("random frontier pick"), std::string::npos);
+    EXPECT_NE(d.detail.find("seed 11"), std::string::npos);
+    const auto rec = brain->takePendingVlmChoice();
+    ASSERT_TRUE(rec.has_value());
+    EXPECT_EQ(rec->candidate_ids.size(), 5u);
+  }
+  EXPECT_GT(seen.size(), 1u);
+}
+
+TEST(RandomFrontierBrain, SingleCandidateGoesDirectly_Positive)
+{
+  setSpawnSeedEnv("3");
+  auto brain = createExplorationBrain("random_frontier");
+  brain->onEpisodeStart(cv::Point2f(0.f, 0.f));
+  brain->setRobotPose(cv::Point2f(0.f, 0.f));
+  brain->onFrontiersDetected({FrontierCandidate{9u, cv::Point2f(4.f, 0.f)}});
+  const auto d = brain->selectNextGoal(BrainContext{cv::Point2f(0.f, 0.f)});
+  EXPECT_EQ(d.action, BrainAction::kNavigateTo);
+  EXPECT_EQ(d.goal_id, 9u);
+  EXPECT_EQ(d.detail, "single frontier (no VLM)");
+}
+
+TEST(RandomFrontierBrain, NoCandidatesCompletes_Negative)
+{
+  auto brain = createExplorationBrain("random_frontier");
+  brain->onEpisodeStart(cv::Point2f(0.f, 0.f));
+  brain->onFrontiersDetected({});
+  const auto d = brain->selectNextGoal(BrainContext{cv::Point2f(0.f, 0.f)});
+  EXPECT_EQ(d.action, BrainAction::kComplete);
+  EXPECT_EQ(d.detail, "no live frontiers");
+}
+
+TEST(RandomFrontierBrain, BlacklistStillFilters_Negative)
+{
+  explorer_mission::ExplorationBrainConfig cfg;
+  cfg.choice_blacklist_radius_m = 0.15f;
+  auto brain = createExplorationBrain("random_frontier", cfg);
+  brain->onEpisodeStart(cv::Point2f(0.f, 0.f));
+  brain->setRobotPose(cv::Point2f(0.f, 0.f));
+  brain->onFrontiersDetected({
+    FrontierCandidate{1u, cv::Point2f(1.f, 0.f)},
+    FrontierCandidate{2u, cv::Point2f(3.f, 0.f)},
+  });
+  brain->onArrived(1u, cv::Point2f(1.f, 0.f));
+  brain->setRobotPose(cv::Point2f(0.f, 0.f));
+  brain->onFrontiersDetected({
+    FrontierCandidate{1u, cv::Point2f(1.05f, 0.f)},
+    FrontierCandidate{2u, cv::Point2f(3.f, 0.f)},
+  });
+  const auto live = brain->liveFrontierIds();
+  ASSERT_EQ(live.size(), 1u);
+  EXPECT_EQ(live.front(), 2u);
+}
+
+TEST(RandomFrontierBrain, NoradStillWantsVlm_Negative)
+{
+  const std::unique_ptr<ExplorationBrain> brain =
+    createExplorationBrain("vlm_frontier_choice_norad");
+  EXPECT_TRUE(brain->wantsVlmScores());
+  EXPECT_TRUE(brain->wantsMapImage());
+  EXPECT_EQ(brain->id(), "vlm_frontier_choice_norad");
 }
 
 TEST(GreedyNearestBrain, ClearanceFloorSkipsTightFrontier_Negative)

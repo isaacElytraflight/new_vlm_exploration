@@ -6,6 +6,34 @@ Add a new dated section at the top when you work on this repo.
 
 ---
 
+## 2026-12-27 — JR-11 Wave 1 review fixes
+
+**Branch:** `feature/global-local-gridmap` (working tree only, not committed). Spec: `~/glg_logs/wave1_fix_spec.md`. Summary: `~/glg_logs/wave1_fix_summary.md`.
+
+**Why:** Review found four Wave 1 defects: OpenAI-compat treated Ollama `num_predict=24` as `max_tokens`; Gemini Decision labeled the first image as the map even when `VLM_CHOICE_INCLUDE_MAP=0`; `n_images_sent` counted history images only on the `query_chat` path; HTTP 200 bodies with an `error` object were treated as empty answers.
+
+**What changed:** `openai_compat` ignores `num_predict` and sends `max_tokens` only when `VLM_OPENAI_MAX_TOKENS` is set. A 200 response with `error` is a failure; retry only for 408/429/5xx, with the key scrubbed. Gemini Decision labels camera views as Images 1..n when the map is absent, and criteria no longer claim a map. `n_images_sent` is current-request images on both the `query_chat` and legacy `query()` paths.
+
+**Verified:** colcon build of explorer_msgs, explorer_bridge, explorer_mission succeeded. colcon test-result 235 tests, 0 failures. Container pytest `test_py` 224 passed (`test_media_stitch.py` ignored). Host experiments tests 194 passed, 3 skipped (`uv run --with pytest --with pyyaml`). No sim episode, no live VLM call. `~/.config/gemini.env` and `sim/.env` were not read.
+
+**What did not work:** Nothing failed in the final test runs.
+
+---
+
+## 2026-12-27 — JR-11 Wave 1 brain comparison wiring
+
+**Branch:** `feature/global-local-gridmap` (working tree only, not committed). Spec: `~/glg_logs/wave1_spec.md`. Summary: `~/glg_logs/wave1_agent_summary.md`.
+
+**Why:** Wave 1 of the ICRA comparison needs a seeded random-frontier baseline on the same candidate set as `vlm_frontier_choice_norad`, VLM ablation toggles, an OpenAI-compatible backend, and a dry-runnable matrix YAML.
+
+**What changed:** `random_frontier` reuses `VlmFrontierChoiceBrain` with `no_radius=true` and a random-pick mode. It does not call the VLM (`wantsVlmScores()` is false). The RNG is `std::mt19937_64` seeded from `HABITAT_SPAWN_SEED`, else `/data/spawn_seed.txt`, else 0, and is reset on episode start. Decision detail looks like `random frontier pick k/n (seed S)` and the existing VLM choice event still carries candidate ids. `VLM_CHOICE_HISTORY_TURNS=0` now means no history is stored or sent. `VLM_CHOICE_INCLUDE_MAP` and `VLM_CHOICE_INCLUDE_VIEWS` (default 1) drop the map or the camera views and rewrite the prompt; both off falls back to the map. Choice JSONL records now include `history_turns_cfg`, `history_msgs_sent`, `include_map`, `include_views`, and `n_images_sent`. `choice_blacklist_radius_m` (and optional `choice_max_frontiers`) are ROS params and YAML keys; params yaml emits them only when a cell sets them. New backend `openai_compat` (aliases `openrouter`, `openai`) talks to `{VLM_OPENAI_BASE_URL}/chat/completions`. Env names: `VLM_OPENAI_BASE_URL`, `VLM_OPENAI_MODEL`, `VLM_OPENAI_API_KEY_ENV` (default name `OPENROUTER_API_KEY`), `VLM_OPENAI_TIMEOUT_S`, `VLM_OPENAI_MAX_TRIES`, `VLM_OPENAI_BACKOFF_S`, `VLM_OPENAI_MAX_TOKENS`, `VLM_OPENAI_TEMPERATURE`. The orchestrator forwards the named key with `docker exec -e <NAME>` only. Matrix: `experiments/configs/wave1_icra.yaml`.
+
+**Verified:** colcon build of explorer_msgs, explorer_bridge, explorer_mission succeeded. colcon test-result 235 tests, 0 failures (baseline 226). Container pytest `test_py` 215 passed (`test_media_stitch.py` ignored). Host experiments tests 194 passed, 3 skipped. `wave1_icra.yaml --dry-run` expanded 11 cells × 7 scenes × 20 seeds = 1540 runs. No sim episode, no live VLM call. `~/.config/gemini.env` and `sim/.env` were not read.
+
+**What did not work:** Host `python3 -m pytest` is not installed on this machine (`No module named pytest`); the same suite was run with `uv run --with pytest --with pyyaml python3 -m pytest experiments`. The sim container was not recreated, so compose defaults for the new env vars apply only after the next recreate; per-episode `.env` passthrough is the live path.
+
+---
+
 ## 2026-12-02 — JR-9 follow-up: plateau anchor and label
 
 **Branch:** `feature/global-local-gridmap` (committed, not pushed).
