@@ -128,6 +128,36 @@ def collector_cli_suffix(*, trigger_start: bool) -> str:
     return "--trigger-start" if trigger_start else ""
 
 
+def metrics_written_during_attempt(path: Path, attempt_started_at: float) -> bool:
+    """True when ``path`` was written at or after this run attempt started."""
+    try:
+        return path.is_file() and float(path.stat().st_mtime) >= float(attempt_started_at)
+    except OSError:
+        return False
+
+
+def merge_attempt_error_metrics(
+    metrics_path: Path,
+    *,
+    status: str,
+    error_message: Optional[str],
+    attempt_started_at: float,
+) -> Dict[str, Any]:
+    """Keep this attempt's collector metrics, but never reuse a stale prior file."""
+    existing: Dict[str, Any] = {}
+    if metrics_written_during_attempt(metrics_path, attempt_started_at):
+        try:
+            loaded = json.loads(metrics_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            loaded = None
+        if isinstance(loaded, dict):
+            existing = loaded
+    existing["status"] = status
+    existing["error_message"] = error_message
+    metrics_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    return existing
+
+
 def _fmt_collector_float(value: float) -> str:
     return f"{float(value):.6g}"
 
@@ -413,6 +443,7 @@ class ExperimentOrchestrator:
         artifact_dir = self.project_root / spec.artifact_root / spec.experiment_id / run_id
         artifact_dir.mkdir(parents=True, exist_ok=True)
         started_at = utc_now_iso()
+        attempt_started_at = time.time()
         completed_prior = max(0, index - 1)
 
         if self.dry_run:
@@ -520,10 +551,14 @@ class ExperimentOrchestrator:
                 status = "error"
                 error_message = msg
             self._chown_run_dir(spec)
-            metrics_path.write_text(
-                json.dumps({"status": status, "error_message": error_message}, indent=2),
-                encoding="utf-8",
+            existing = merge_attempt_error_metrics(
+                metrics_path,
+                status=status,
+                error_message=error_message,
+                attempt_started_at=attempt_started_at,
             )
+            if not payload:
+                payload = existing
         finally:
             self._stop_sidecar_collectors(stop_flag)
             self._report(
@@ -925,21 +960,49 @@ class ExperimentOrchestrator:
             raise TimeoutError("experiment_collect did not finish in time")
 
         stdout, stderr = proc.communicate(timeout=5)
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"experiment_collect failed: {(stderr or stdout).strip()}"
-            )
         cat = self._docker(f"cat {shlex.quote(container_out)}", check=False)
-        if cat.returncode != 0:
+        payload: Optional[Dict[str, Any]] = None
+        if cat.returncode == 0:
+            try:
+                loaded = json.loads(cat.stdout)
+            except json.JSONDecodeError:
+                loaded = None
+            if isinstance(loaded, dict):
+                payload = loaded
+        fail_detail = (stderr or stdout or "").strip()
+        fail_msg = f"experiment_collect failed: {fail_detail}"
+        if proc.returncode != 0:
+            if payload is None:
+                raise RuntimeError(fail_msg)
+            payload = dict(payload)
+            payload["status"] = "error"
+            if not payload.get("error_message"):
+                payload["error_message"] = fail_msg
+            self._write_collector_outputs(
+                spec, host_output, payload, stdout=stdout, stderr=stderr
+            )
+            return payload
+        if payload is None:
             raise RuntimeError(f"metrics file missing: {container_out}")
-        payload = json.loads(cat.stdout)
+        self._write_collector_outputs(
+            spec, host_output, payload, stdout=stdout, stderr=stderr
+        )
+        return payload
+
+    def _write_collector_outputs(
+        self,
+        spec: RunSpec,
+        host_output: Path,
+        payload: Dict[str, Any],
+        *,
+        stdout: str,
+        stderr: str,
+    ) -> None:
         self._chown_run_dir(spec)
         host_output.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        # Also stash a short collector log under the package.
         collector_log = host_output.parent / "logs" / "collector.log"
         collector_log.parent.mkdir(parents=True, exist_ok=True)
         collector_log.write_text((stdout or "") + "\n" + (stderr or ""), encoding="utf-8")
-        return payload
 
     def _chown_run_dir(self, spec: RunSpec) -> None:
         """Give the host user ownership of files the (root) container wrote.

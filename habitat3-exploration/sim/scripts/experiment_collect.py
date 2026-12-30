@@ -60,13 +60,23 @@ def _experiment_imports() -> Dict[str, Any]:
     try:
         from experiments.antistuck import antistuck_csv_row, load_antistuck_summary, render_antistuck_csv
         from experiments.collector_timing import collector_lag_s, coverage_samples_distance_m
-        from experiments.final_label import label_collected_run
+        from experiments.final_label import (
+            collector_exit_code,
+            label_collected_run,
+            status_after_coverage_ipc,
+            timeout_is_startup_failure,
+        )
         from experiments.plateau import PlateauTracker
     except ImportError:
         sys.path.insert(0, "/workspace")
         from experiments.antistuck import antistuck_csv_row, load_antistuck_summary, render_antistuck_csv
         from experiments.collector_timing import collector_lag_s, coverage_samples_distance_m
-        from experiments.final_label import label_collected_run
+        from experiments.final_label import (
+            collector_exit_code,
+            label_collected_run,
+            status_after_coverage_ipc,
+            timeout_is_startup_failure,
+        )
         from experiments.plateau import PlateauTracker
     _EXPERIMENT_IMPORTS = {
         "antistuck_csv_row": antistuck_csv_row,
@@ -74,7 +84,10 @@ def _experiment_imports() -> Dict[str, Any]:
         "render_antistuck_csv": render_antistuck_csv,
         "collector_lag_s": collector_lag_s,
         "coverage_samples_distance_m": coverage_samples_distance_m,
+        "collector_exit_code": collector_exit_code,
         "label_collected_run": label_collected_run,
+        "status_after_coverage_ipc": status_after_coverage_ipc,
+        "timeout_is_startup_failure": timeout_is_startup_failure,
         "PlateauTracker": PlateauTracker,
     }
     return _EXPERIMENT_IMPORTS
@@ -219,6 +232,20 @@ class ExperimentCollector(Node):
                 self._detail = self._plateau.detail(elapsed)
                 return self._build_payload(status="completed", elapsed=elapsed)
             if elapsed >= self._timeout_s:
+                if _experiment_imports()["timeout_is_startup_failure"](
+                    saw_odom=self._saw_odom,
+                    trigger_start=self._trigger_start,
+                    start_signal_sent=self._start_signal_sent,
+                ):
+                    return self._build_payload(
+                        status="error",
+                        elapsed=elapsed,
+                        error_message=(
+                            "startup failed: no odometry"
+                            if not self._saw_odom
+                            else "startup failed: exploration start not sent"
+                        ),
+                    )
                 return self._build_payload(
                     status="timeout",
                     elapsed=elapsed,
@@ -242,9 +269,10 @@ class ExperimentCollector(Node):
             gt_m2 = float(payload_stats["gt_m2"])
             coverage_extras = payload_stats
         except HabitatIpcError as exc:
-            if status == "completed":
-                status = "error"
-            error_message = error_message or f"get_coverage_stats failed: {exc}"
+            status = _experiment_imports()["status_after_coverage_ipc"](
+                status, ipc_ok=False
+            )
+            error_message = f"get_coverage_stats failed: {exc}"
 
         spawn = _read_spawn_record()
         try:
@@ -296,6 +324,10 @@ class ExperimentCollector(Node):
             float(self._success_coverage),
             stop_cause=self._stop_cause,
         )
+        if status == "completed" and raw_status == "timeout":
+            # A finished time-limit episode is not an infrastructure error.
+            if error_message and str(error_message).startswith("timeout after"):
+                error_message = None
         csv_row = tools["antistuck_csv_row"](
             summary,
             final_coverage=float(final_cov),
@@ -429,7 +461,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if node._antistuck_csv:
         csv_path.write_text(node._antistuck_csv, encoding="utf-8")
     print(json.dumps({"status": payload["status"], "output": str(args.output)}))
-    return 0 if payload["status"] == "completed" else 1
+    return _experiment_imports()["collector_exit_code"](payload["status"])
 
 
 if __name__ == "__main__":

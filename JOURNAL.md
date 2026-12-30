@@ -6,6 +6,34 @@ Add a new dated section at the top when you work on this repo.
 
 ---
 
+## 2026-12-29 — Follow-up: zero-travel timeouts stay retryable; ignore stale metrics
+
+**Branch:** `fix/timeout-recording` (worktree `/home/elytraflight/nve_timeout_fix`, uncommitted). Spec: `~/glg_logs/timeout_fix_followup.md`.
+
+**Why:** Review found two holes in the timeout recording fix. A timeout with zero travel or non-finite coverage/distance was being stored as `completed`, so a stalled stack would not retry. The orchestrator except-branch also merged any existing `run_metrics.json`, including a leftover file from a previous attempt of the same run dir.
+
+**What changed:** `final_label` promotes a sub-bar timeout to `completed`/`timeout` only when coverage and distance are finite and `distance_m > 0`. Otherwise status stays `timeout`, the collector exits non-zero, and the run is recorded as error. `run_one` records `attempt_started_at` before the episode and merges `run_metrics.json` only when its mtime is from this attempt. Confirmed `_saw_odom`, `_trigger_start`, and `_start_signal_sent` exist and are set in `ExperimentCollector`.
+
+**Verified:** experiments pytest 245 passed, 3 skipped. `python3 -m py_compile sim/scripts/experiment_collect.py` succeeded. No docker, no sim, no `.env` read.
+
+**What did not work:** Nothing failed in the follow-up test run.
+
+---
+
+## 2026-12-29 — Record sub-bar 900 s timeouts as completed unsuccessful runs
+
+**Branch:** `fix/timeout-recording` (worktree `/home/elytraflight/nve_timeout_fix`, uncommitted). Spec: `~/glg_logs/timeout_fix_spec.md`. Summary: `~/glg_logs/timeout_fix_agent_summary.md`.
+
+**Why:** Greedy 900 s episodes on ac26ZMwG7aT finished near 0.69 coverage. The collector labeled them `status=timeout` and exited 1. The orchestrator treated any non-zero collector exit as a collection failure, overwrote `run_metrics.json` with `{status:error, error_message:...}`, and the campaign retried real unsuccessful episodes.
+
+**What changed:** A time-limit finish under the 0.80 bar is stored as `status=completed`, `termination_reason=timeout`, `timed_out=true`. Success is still `distance_m > 0` and `final_coverage >= 0.80`. The collector exits 0 for those labeled finishes. Resume already skips `status=completed`. Coverage-stats IPC failure, rclpy shutdown, missing metrics, collector crash, and a timeout with no odom or a failed start handshake stay `status=error` and are retried. If the collector exits non-zero after writing a payload, the orchestrator keeps the metric fields and marks the run error.
+
+**Verified:** `uv run --with pytest --with pyyaml python3 -m pytest experiments -q -p no:cacheprovider` → 239 passed, 3 skipped. No docker, no sim episode, no `.env` read. Live tree `/home/elytraflight/new_vlm_exploration` was not edited.
+
+**What did not work:** Nothing failed in the final test run. Handshake/start failure used to become an orchestrator error only because every timeout exited 1; that path is now an explicit collector error so those runs still retry.
+
+---
+
 ## 2026-12-27 — JR-11 spawn on largest ground island + reachable GT
 
 **Branch:** `feature/global-local-gridmap` (working tree only, not committed). Spec: `~/glg_logs/spawn_gt_fix_spec.md`. Summary: `~/glg_logs/spawn_gt_fix_summary.md`.

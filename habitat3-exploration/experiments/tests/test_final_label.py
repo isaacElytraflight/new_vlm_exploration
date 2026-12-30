@@ -41,9 +41,12 @@ def test_below_bar_keeps_node_reason_negative():
     assert (status, reason) == ("completed", "exhausted_after_failures")
 
 
-def test_timeout_below_bar_stays_timeout_negative():
+def test_timeout_below_bar_is_completed_unsuccessful_negative():
     status, reason = final_label("timeout", "timeout", 0.50, 10.0)
-    assert (status, reason) == ("timeout", "timeout")
+    assert (status, reason) == ("completed", "timeout")
+    assert reason != "success"
+    status, reason = final_label("stuck", "timeout", 0.50, 10.0)
+    assert (status, reason) == ("completed", "timeout")
 
 
 def test_distance_zero_never_success_negative():
@@ -51,6 +54,26 @@ def test_distance_zero_never_success_negative():
     assert reason != "success"
     assert (status, reason) == ("completed", "stuck")
     status, reason = final_label("timeout", "timeout", 0.95, 0.0)
+    assert reason != "success"
+    assert (status, reason) == ("timeout", "timeout")
+
+
+def test_timeout_zero_travel_stays_timeout_negative():
+    status, reason = final_label("timeout", "timeout", 0.50, 0.0)
+    assert (status, reason) == ("timeout", "timeout")
+    status, reason, _node, timed_out = label_collected_run(
+        "timeout", "timeout", 0.69, 0.0, 0.80
+    )
+    assert status == "timeout"
+    assert timed_out is False
+
+
+def test_timeout_nonfinite_metrics_stay_timeout_negative():
+    status, reason = final_label("timeout", "timeout", float("nan"), 10.0)
+    assert (status, reason) == ("timeout", "timeout")
+    status, reason = final_label("timeout", "timeout", 0.69, float("inf"))
+    assert (status, reason) == ("timeout", "timeout")
+    status, reason = final_label("timeout", "timeout", float("nan"), float("nan"))
     assert (status, reason) == ("timeout", "timeout")
 
 
@@ -143,6 +166,39 @@ def test_empty_completed_reason_is_success_positive():
     assert (status, reason, node_reason, timed_out) == ("completed", "success", "success", False)
 
 
-def test_empty_timeout_under_bar_stays_timeout_negative():
+def test_empty_timeout_under_bar_is_completed_timed_out_negative():
     status, reason, node_reason, timed_out = label_collected_run("", "timeout", 0.20, 1.0)
-    assert (status, reason, node_reason, timed_out) == ("timeout", "timeout", "timeout", False)
+    assert (status, reason, node_reason, timed_out) == ("completed", "timeout", "timeout", True)
+    assert reason != "success"
+
+
+def test_sub_bar_timeout_label_collected_run_positive():
+    status, reason, node_reason, timed_out = label_collected_run(
+        "timeout", "timeout", 0.690, 42.0, 0.80
+    )
+    assert (status, reason, node_reason, timed_out) == (
+        "completed",
+        "timeout",
+        "timeout",
+        True,
+    )
+    assert reason != "success"
+
+
+def test_above_bar_timeout_label_collected_run_success_positive():
+    status, reason, node_reason, timed_out = label_collected_run(
+        "timeout", "timeout", 0.80, 1.0, 0.80
+    )
+    assert (status, reason, node_reason, timed_out) == (
+        "completed",
+        "success",
+        "timeout",
+        True,
+    )
+
+
+def test_infra_error_label_collected_run_untouched_negative():
+    status, reason, node_reason, timed_out = label_collected_run(
+        "stuck", "error", 0.69, 12.0, 0.80
+    )
+    assert (status, reason, node_reason, timed_out) == ("error", "stuck", "stuck", False)
